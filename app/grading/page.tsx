@@ -67,7 +67,7 @@ export default function GradingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
   const [currentPhoto, setCurrentPhoto] = useState<CoinPhoto | null>(null);
-  const [userGraderWeight, setUserGraderWeight] = useState<number>(1);
+  const [userGraderWeight, setUserGraderWeight] = useState<number>(100);
 
   // Grade mode state
   const [isDetailsGrade, setIsDetailsGrade] = useState(false);
@@ -109,7 +109,7 @@ export default function GradingPage() {
     setAltered(false);
   }
 
-  // Fetch logged-in user profile & grader_weight
+  // Fetch logged-in user profile & grader_weight (ELO)
   useEffect(() => {
     async function fetchUserProfile() {
       const {
@@ -123,7 +123,7 @@ export default function GradingPage() {
           .eq("id", user.id)
           .single();
 
-        if (profile?.grader_weight) {
+        if (profile?.grader_weight !== undefined && profile?.grader_weight !== null) {
           setUserGraderWeight(profile.grader_weight);
         }
       }
@@ -176,8 +176,11 @@ export default function GradingPage() {
     setSubmitting(true);
     setSubmitSuccess(null);
 
+    // Calculate effective weight from ELO (floor of userGraderWeight / 100)
+    const effectiveWeight = Math.floor(userGraderWeight / 100);
+
     const oldTotalWeight = currentPhoto.total_grader_weight || 0;
-    const newTotalWeight = oldTotalWeight + userGraderWeight;
+    const newTotalWeight = oldTotalWeight + effectiveWeight;
 
     // 1. Calculate Score Given by User for Condition
     let userConditionScore = 0;
@@ -198,11 +201,13 @@ export default function GradingPage() {
       userConditionScore = effectiveGrade;
     }
 
-    // Weighted Recalculation for Condition Score
+    // Weighted Recalculation for Condition Score (with zero-division protection)
     const newConditionScore =
-      (currentPhoto.condition_score * oldTotalWeight +
-        userConditionScore * userGraderWeight) /
-      newTotalWeight;
+      newTotalWeight > 0
+        ? (currentPhoto.condition_score * oldTotalWeight +
+            userConditionScore * effectiveWeight) /
+          newTotalWeight
+        : currentPhoto.condition_score;
 
     const updates: Partial<CoinPhoto> = {
       condition_score: newConditionScore,
@@ -213,62 +218,58 @@ export default function GradingPage() {
       // 2. Strike / Proof Score
       const userProofScore = STRIKE_MAP[strikeType] || 10;
       updates.proof_score =
-        (currentPhoto.proof_score * oldTotalWeight +
-          userProofScore * userGraderWeight) /
-        newTotalWeight;
+        newTotalWeight > 0
+          ? (currentPhoto.proof_score * oldTotalWeight +
+              userProofScore * effectiveWeight) /
+            newTotalWeight
+          : currentPhoto.proof_score;
 
       // 3. Beauty Score (* or +*)
       const hasStar = designation === "*" || designation === "+*";
       updates.beauty_score =
         currentPhoto.beauty_score +
-        (hasStar ? userGraderWeight : -userGraderWeight);
+        (hasStar ? effectiveWeight : -effectiveWeight);
 
       // 4. Color Score
+      let colorDelta = 0;
       if (colorType === "RB") {
-        updates.color_score = currentPhoto.color_score + userGraderWeight;
+        colorDelta = effectiveWeight;
       } else if (colorType === "RD") {
-        updates.color_score = currentPhoto.color_score + 2 * userGraderWeight;
+        colorDelta = 2 * effectiveWeight;
       } else {
-        updates.color_score = currentPhoto.color_score - userGraderWeight;
+        colorDelta = -effectiveWeight;
       }
+      updates.color_score = currentPhoto.color_score + colorDelta;
     } else {
       // 5. Details Grade Damages
-      if (cleaning === "None") {
-        updates.cleaning = currentPhoto.cleaning - userGraderWeight;
-      } else if (cleaning === "Cleaned") {
-        updates.cleaning = currentPhoto.cleaning + userGraderWeight;
-      } else if (cleaning === "Harshly Cleaned") {
-        updates.cleaning = currentPhoto.cleaning + 2 * userGraderWeight;
-      }
+      let cleaningDelta = 0;
+      if (cleaning === "Cleaned") cleaningDelta = effectiveWeight;
+      else if (cleaning === "Harshly Cleaned") cleaningDelta = 2 * effectiveWeight;
+      else cleaningDelta = -effectiveWeight;
 
-      if (polishing === "None") {
-        updates.polishing = currentPhoto.polishing - userGraderWeight;
-      } else if (polishing === "Polished") {
-        updates.polishing = currentPhoto.polishing + userGraderWeight;
-      } else if (polishing === "Harshly Polished") {
-        updates.polishing = currentPhoto.polishing + 2 * userGraderWeight;
-      }
+      let polishingDelta = 0;
+      if (polishing === "Polished") polishingDelta = effectiveWeight;
+      else if (polishing === "Harshly Polished") polishingDelta = 2 * effectiveWeight;
+      else polishingDelta = -effectiveWeight;
 
-      if (environmental === "None") {
-        updates.environmental_damage =
-          currentPhoto.environmental_damage - userGraderWeight;
-      } else if (environmental === "Environmental Damage") {
-        updates.environmental_damage =
-          currentPhoto.environmental_damage + userGraderWeight;
-      } else if (environmental === "Heavy Environmental Damage") {
-        updates.environmental_damage =
-          currentPhoto.environmental_damage + 2 * userGraderWeight;
-      }
+      let environmentalDelta = 0;
+      if (environmental === "Environmental Damage") environmentalDelta = effectiveWeight;
+      else if (environmental === "Heavy Environmental Damage") environmentalDelta = 2 * effectiveWeight;
+      else environmentalDelta = -effectiveWeight;
+
+      updates.cleaning = currentPhoto.cleaning + cleaningDelta;
+      updates.polishing = currentPhoto.polishing + polishingDelta;
+      updates.environmental_damage = currentPhoto.environmental_damage + environmentalDelta;
 
       updates.holed =
-        currentPhoto.holed + (holed ? userGraderWeight : -userGraderWeight);
+        currentPhoto.holed + (holed ? effectiveWeight : -effectiveWeight);
       updates.bent =
-        currentPhoto.bent + (bent ? userGraderWeight : -userGraderWeight);
+        currentPhoto.bent + (bent ? effectiveWeight : -effectiveWeight);
       updates.damaged =
         currentPhoto.damaged +
-        (damaged || exJewelry ? userGraderWeight : -userGraderWeight);
+        (damaged || exJewelry ? effectiveWeight : -effectiveWeight);
       updates.altered =
-        currentPhoto.altered + (altered ? userGraderWeight : -userGraderWeight);
+        currentPhoto.altered + (altered ? effectiveWeight : -effectiveWeight);
     }
 
     const { error } = await supabase
@@ -289,6 +290,8 @@ export default function GradingPage() {
     }
   }
 
+  const effectiveWeight = Math.floor(userGraderWeight / 100);
+
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
       <div className="max-w-4xl mx-auto">
@@ -298,10 +301,15 @@ export default function GradingPage() {
             <h1 className="text-4xl font-bold">Coin Grading Assistant</h1>
             <p className="text-gray-600 mt-1">
               Evaluating photo #{currentPhoto ? currentPhoto.id : "..."} | Your
-              Grader Weight:{" "}
+              Grader ELO:{" "}
               <span className="font-semibold text-blue-700">
                 {userGraderWeight}
+              </span>{" "}
+              (Weight:{" "}
+              <span className="font-semibold text-blue-700">
+                {effectiveWeight}
               </span>
+              )
             </p>
           </div>
           <div className="flex gap-4 items-center">
@@ -328,7 +336,7 @@ export default function GradingPage() {
         )}
 
         <div className="bg-white p-6 rounded-lg shadow border space-y-8">
-          {/* TWO BIG SQUARE IMAGE DISPLAY SLOTS */}
+          {/* IMAGE DISPLAY SLOTS */}
           <div>
             <h2 className="text-xl font-bold mb-4 text-gray-800">
               Coin Image References
@@ -342,7 +350,26 @@ export default function GradingPage() {
               <div className="text-center py-12 text-gray-500 bg-gray-50 rounded border">
                 No coin photos found in the catalog.
               </div>
+            ) : !currentPhoto.reverse_url ? (
+              /* Single Full Width Obverse Image Slot (2:1 Aspect Ratio) */
+              <div className="flex flex-col items-center max-w-2xl mx-auto">
+                <span className="font-bold text-sm text-gray-700 mb-2">
+                  Obverse (Front)
+                </span>
+                <div className="w-full aspect-[2/1] border-2 border-gray-200 rounded-lg flex items-center justify-center overflow-hidden bg-gray-50 relative">
+                  <img
+                    src={currentPhoto.obverse_url}
+                    alt="Obverse View"
+                    className="w-full h-full object-contain"
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src =
+                        "https://placehold.co/800x400?text=Invalid+Obverse+URL";
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
+              /* Two Column Obverse & Reverse Slots */
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Obverse Image Slot */}
                 <div className="flex flex-col items-center">
@@ -368,23 +395,15 @@ export default function GradingPage() {
                     Reverse (Back)
                   </span>
                   <div className="w-full aspect-square border-2 border-gray-200 rounded-lg flex items-center justify-center overflow-hidden bg-gray-50 relative">
-                    {currentPhoto.reverse_url ? (
-                      <img
-                        src={currentPhoto.reverse_url}
-                        alt="Reverse View"
-                        className="w-full h-full object-contain"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src =
-                            "https://placehold.co/400?text=Invalid+Reverse+URL";
-                        }}
-                      />
-                    ) : (
-                      <div className="text-center p-4 text-gray-400">
-                        <p className="text-sm font-semibold">
-                          No Reverse Image
-                        </p>
-                      </div>
-                    )}
+                    <img
+                      src={currentPhoto.reverse_url}
+                      alt="Reverse View"
+                      className="w-full h-full object-contain"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src =
+                          "https://placehold.co/400?text=Invalid+Reverse+URL";
+                      }}
+                    />
                   </div>
                 </div>
               </div>
