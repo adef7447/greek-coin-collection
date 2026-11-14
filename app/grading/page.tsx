@@ -484,7 +484,7 @@ export default function GradingPage() {
       const a2 =
         effectiveUserStrike === "Normal" && pop.popStrike === "Normal" ? 0 : 1;
       const a3 = !userHasStar && !pop.popHasStar ? 0 : 1;
-      const a4 = !userHasDamage && !pop.popHasDamage ? 0 : 1;
+      const a4 = !userHasDamage && !popHasDamage ? 0 : 1;
 
       const numerator =
         ga + ca * 0.2 * a1 + pa * 0.2 * a2 + ba * 0.1 * a3 + da * 0.4 * a4;
