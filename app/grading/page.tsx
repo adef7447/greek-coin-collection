@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 
+const MIN_ACCEPTED_WEIGHT = 10;
+
 const NUMERIC_GRADES = [
   1, 2, 3, 4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 53, 55, 58, 60,
   61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
@@ -62,12 +64,92 @@ interface CoinPhoto {
   altered: number;
 }
 
+interface GradeStep {
+  baseGrade: number;
+  isPlus: boolean;
+  value: number;
+  label: string;
+}
+
+interface SubmissionResult {
+  isLowWeight: boolean;
+  popularSummary?: string;
+  userSummary?: string;
+  accuracy?: number;
+  eloChange?: number;
+}
+
+// Build ordered ladder of all discrete whole grades and "+" half-grades
+const GRADE_STEPS: GradeStep[] = (() => {
+  const steps: GradeStep[] = [];
+  for (let i = 0; i < NUMERIC_GRADES.length; i++) {
+    const g = NUMERIC_GRADES[i];
+    steps.push({
+      baseGrade: g,
+      isPlus: false,
+      value: g,
+      label: `${g}`,
+    });
+    if (g < 70 && i < NUMERIC_GRADES.length - 1) {
+      const nextG = NUMERIC_GRADES[i + 1];
+      const mid = g + (nextG - g) * 0.5;
+      steps.push({
+        baseGrade: g,
+        isPlus: true,
+        value: mid,
+        label: `${g}+`,
+      });
+    }
+  }
+  return steps;
+})();
+
+/**
+ * Snaps a continuous condition_score to the nearest discrete whole or "+" half-grade,
+ * giving whole grades double the interval width of "+" half-grades (3:1 split per step).
+ */
+function snapConditionScore(score: number): { step: GradeStep; stepIndex: number } {
+  if (score <= GRADE_STEPS[0].value) {
+    return { step: GRADE_STEPS[0], stepIndex: 0 };
+  }
+  const lastIdx = GRADE_STEPS.length - 1;
+  if (score >= GRADE_STEPS[lastIdx].value) {
+    return { step: GRADE_STEPS[lastIdx], stepIndex: lastIdx };
+  }
+
+  for (let i = 0; i < lastIdx; i++) {
+    const curr = GRADE_STEPS[i];
+    const next = GRADE_STEPS[i + 1];
+    if (score >= curr.value && score <= next.value) {
+      const span = next.value - curr.value;
+      // Whole grade gets 75% (3/4) of the interval to the adjacent "+" grade;
+      // "+" grade gets 25% (1/4) on each side (total 50% width vs 100% width for whole).
+      const cutoff = !curr.isPlus
+        ? curr.value + span * 0.75
+        : curr.value + span * 0.25;
+
+      if (score < cutoff) {
+        return { step: curr, stepIndex: i };
+      } else {
+        return { step: next, stepIndex: i + 1 };
+      }
+    }
+  }
+
+  return { step: GRADE_STEPS[0], stepIndex: 0 };
+}
+
 export default function GradingPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
   const [currentPhoto, setCurrentPhoto] = useState<CoinPhoto | null>(null);
   const [userGraderWeight, setUserGraderWeight] = useState<number>(100);
+  const [userId, setUserId] = useState<string | null>(null);
+
+  // Results Modal State
+  const [showModal, setShowModal] = useState(false);
+  const [submissionResult, setSubmissionResult] =
+    useState<SubmissionResult | null>(null);
 
   // Grade mode state
   const [isDetailsGrade, setIsDetailsGrade] = useState(false);
@@ -91,7 +173,6 @@ export default function GradingPage() {
   const [damaged, setDamaged] = useState(false);
   const [altered, setAltered] = useState(false);
 
-  // Helper function to reset all form inputs to default
   function resetForm() {
     setIsDetailsGrade(false);
     setNumericGrade(60);
@@ -109,7 +190,6 @@ export default function GradingPage() {
     setAltered(false);
   }
 
-  // Fetch logged-in user profile & grader_weight (ELO)
   useEffect(() => {
     async function fetchUserProfile() {
       const {
@@ -117,13 +197,17 @@ export default function GradingPage() {
       } = await supabase.auth.getUser();
 
       if (user) {
+        setUserId(user.id);
         const { data: profile } = await supabase
           .from("profiles")
           .select("grader_weight")
           .eq("id", user.id)
           .single();
 
-        if (profile?.grader_weight !== undefined && profile?.grader_weight !== null) {
+        if (
+          profile?.grader_weight !== undefined &&
+          profile?.grader_weight !== null
+        ) {
           setUserGraderWeight(profile.grader_weight);
         }
       }
@@ -131,10 +215,10 @@ export default function GradingPage() {
     fetchUserProfile();
   }, []);
 
-  // Fetch a random photo entry from coin_photos
   async function fetchRandomPhoto() {
     setLoading(true);
-    setSubmitSuccess(null);
+    setShowModal(false);
+    setSubmissionResult(null);
     resetForm();
 
     const { count, error: countError } = await supabase
@@ -169,28 +253,105 @@ export default function GradingPage() {
     fetchRandomPhoto();
   }, []);
 
-  // Recalculate scores and submit
+  // Extract popular specifications from the coin row BEFORE updating with user's submission
+  function getPopularSpecs(photo: CoinPhoto) {
+    const isDetails =
+      photo.cleaning > 0 ||
+      photo.polishing > 0 ||
+      photo.environmental_damage > 0 ||
+      photo.holed > 0 ||
+      photo.bent > 0 ||
+      photo.damaged > 0 ||
+      photo.altered > 0;
+
+    const snapped = snapConditionScore(photo.condition_score);
+    const weight = photo.total_grader_weight > 0 ? photo.total_grader_weight : 1;
+
+    // Popular Details Grade (closest DETAILS_GRADE_MAP key)
+    let closestDetailsKey = "VF";
+    let minDetailsDiff = Infinity;
+    for (const [k, val] of Object.entries(DETAILS_GRADE_MAP)) {
+      const diff = Math.abs(val - photo.condition_score);
+      if (diff < minDetailsDiff) {
+        minDetailsDiff = diff;
+        closestDetailsKey = k;
+      }
+    }
+
+    // Popular Strike
+    let popStrike = "Normal";
+    let minStrikeDiff = Infinity;
+    for (const [k, val] of Object.entries(STRIKE_MAP)) {
+      const diff = Math.abs(val - photo.proof_score);
+      if (diff < minStrikeDiff) {
+        minStrikeDiff = diff;
+        popStrike = k;
+      }
+    }
+
+    // Popular Color
+    const colorRatio = photo.color_score / weight;
+    let popColor = "Normal/BN";
+    if (colorRatio >= 1.5) popColor = "RD";
+    else if (colorRatio >= 0.5) popColor = "RB";
+
+    // Popular Beauty Star (*)
+    const popHasStar = photo.beauty_score > 0;
+    let popDesignation = "None";
+    if (snapped.step.isPlus && popHasStar) popDesignation = "+*";
+    else if (snapped.step.isPlus) popDesignation = "+";
+    else if (popHasStar) popDesignation = "*";
+
+    // Popular Damages (using multi-stage ratio > 1.5 for Harshly/Heavy vs Tier 1)
+    const damages: string[] = [];
+    if (photo.cleaning > 0) {
+      damages.push(
+        photo.cleaning / weight >= 1.5 ? "Harshly Cleaned" : "Cleaned"
+      );
+    }
+    if (photo.polishing > 0) {
+      damages.push(
+        photo.polishing / weight >= 1.5 ? "Harshly Polished" : "Polished"
+      );
+    }
+    if (photo.environmental_damage > 0) {
+      damages.push(
+        photo.environmental_damage / weight >= 1.5
+          ? "Heavy Environmental Damage"
+          : "Environmental Damage"
+      );
+    }
+    if (photo.holed > 0) damages.push("Holed");
+    if (photo.bent > 0) damages.push("Bent");
+    if (photo.damaged > 0) damages.push("Damaged");
+    if (photo.altered > 0) damages.push("Altered");
+
+    return {
+      isDetails,
+      snappedStep: snapped.step,
+      snappedStepIndex: snapped.stepIndex,
+      closestDetailsKey,
+      closestDetailsValue: DETAILS_GRADE_MAP[closestDetailsKey],
+      popStrike,
+      popColor,
+      popHasStar,
+      popDesignation,
+      damages,
+    };
+  }
+
   async function handleSubmitGrade() {
     if (!currentPhoto) return;
 
     setSubmitting(true);
-    setSubmitSuccess(null);
 
-    // Calculate effective weight from ELO (floor of userGraderWeight / 100)
-    const effectiveWeight = Math.floor(userGraderWeight / 100);
-
-    const oldTotalWeight = currentPhoto.total_grader_weight || 0;
-    const newTotalWeight = oldTotalWeight + effectiveWeight;
-
-    // 1. Calculate Score Given by User for Condition
+    // 1. Compute User's Submitted Condition Value & Snapped Step
     let userConditionScore = 0;
-
     if (isDetailsGrade) {
       userConditionScore = DETAILS_GRADE_MAP[detailsGrade] || 20;
     } else {
       let effectiveGrade = numericGrade;
       const hasPlus = designation === "+" || designation === "+*";
-
       if (hasPlus && numericGrade < 70) {
         const currentIndex = NUMERIC_GRADES.indexOf(numericGrade);
         if (currentIndex !== -1 && currentIndex < NUMERIC_GRADES.length - 1) {
@@ -201,7 +362,199 @@ export default function GradingPage() {
       userConditionScore = effectiveGrade;
     }
 
-    // Weighted Recalculation for Condition Score (with zero-division protection)
+    const userSnapped = snapConditionScore(userConditionScore);
+    const pop = getPopularSpecs(currentPhoto);
+    const oldTotalWeight = currentPhoto.total_grader_weight || 0;
+    const isLowWeight = oldTotalWeight < MIN_ACCEPTED_WEIGHT;
+
+    let accuracyScore = 0;
+    let eloDelta = 0;
+    let updatedUserElo = userGraderWeight;
+    let popularSummary = "";
+    let userSummary = "";
+
+    if (!isLowWeight) {
+      // --- A. GRADE ACCURACY (ga) ---
+      const userGradeVal = isDetailsGrade
+        ? DETAILS_GRADE_MAP[detailsGrade]
+        : userSnapped.step.value;
+      const popGradeVal = pop.isDetails
+        ? pop.closestDetailsValue
+        : pop.snappedStep.value;
+
+      let ga = 100;
+      const bothMintState = userGradeVal >= 60 && popGradeVal >= 60;
+
+      if (bothMintState) {
+        const pointDiff = Math.abs(userGradeVal - popGradeVal);
+        if (pointDiff === 0) ga = 100;
+        else if (pointDiff <= 0.5) ga = 97;
+        else if (pointDiff <= 1.0) ga = 93;
+        else if (pointDiff <= 1.5) ga = 89;
+        else if (pointDiff <= 2.0) ga = 85;
+        else if (pointDiff <= 2.5) ga = 79;
+        else if (pointDiff <= 3.0) ga = 70;
+        else if (pointDiff <= 3.5) ga = 65;
+        else if (pointDiff <= 4.0) ga = 60;
+        else if (pointDiff <= 4.5) ga = 55;
+        else if (pointDiff <= 5.0) ga = 50;
+        else if (pointDiff <= 5.5) ga = 45;
+        else ga = 40; // 6-10 points apart
+      } else {
+        const userStepIdx = isDetailsGrade
+          ? snapConditionScore(DETAILS_GRADE_MAP[detailsGrade]).stepIndex
+          : userSnapped.stepIndex;
+        const popStepIdx = pop.isDetails
+          ? snapConditionScore(pop.closestDetailsValue).stepIndex
+          : pop.snappedStepIndex;
+
+        const halfGradesOff = Math.abs(userStepIdx - popStepIdx);
+        ga = Math.max(0, 100 - halfGradesOff * 7);
+      }
+
+      // --- B. COLOR ACCURACY (ca) ---
+      const effectiveUserColor = isDetailsGrade ? "Normal/BN" : colorType;
+      let ca = 0;
+      if (effectiveUserColor === pop.popColor) {
+        ca = 100;
+      } else if (
+        (effectiveUserColor === "Normal/BN" && pop.popColor === "RB") ||
+        (effectiveUserColor === "RB" && pop.popColor === "Normal/BN") ||
+        (effectiveUserColor === "RD" && pop.popColor === "RB") ||
+        (effectiveUserColor === "RB" && pop.popColor === "RD")
+      ) {
+        ca = 50;
+      } else {
+        ca = 0; // RD vs Normal/BN or Normal/BN vs RD
+      }
+
+      // --- C. PROOF / STRIKE ACCURACY (pa) ---
+      const effectiveUserStrike = isDetailsGrade ? "Normal" : strikeType;
+      const userStrikeIdx = STRIKE_OPTIONS.indexOf(effectiveUserStrike);
+      const popStrikeIdx = STRIKE_OPTIONS.indexOf(pop.popStrike);
+      const strikeDiff = Math.abs(userStrikeIdx - popStrikeIdx);
+
+      let pa = 0;
+      if (strikeDiff === 0) pa = 100;
+      else if (strikeDiff === 1) pa = 70;
+      else if (strikeDiff === 2) pa = 40;
+      else if (strikeDiff === 3) pa = 10;
+      else pa = 0; // 4 or 5 apart
+
+      // --- D. BEAUTY ACCURACY (ba) ---
+      const userHasStar =
+        !isDetailsGrade && (designation === "*" || designation === "+*");
+      const ba = userHasStar === pop.popHasStar ? 100 : 0;
+
+      // --- E. DAMAGE ACCURACY (da) ---
+      const userDamages: string[] = [];
+      if (isDetailsGrade) {
+        if (cleaning !== "None") userDamages.push(cleaning);
+        if (polishing !== "None") userDamages.push(polishing);
+        if (environmental !== "None") userDamages.push(environmental);
+        if (holed) userDamages.push("Holed");
+        if (bent) userDamages.push("Bent");
+        if (damaged || exJewelry) userDamages.push("Damaged");
+        if (altered) userDamages.push("Altered");
+      }
+
+      const userHasDamage = isDetailsGrade;
+      const popHasDamage = pop.isDetails;
+
+      let da = 0;
+      if (userHasDamage !== popHasDamage) {
+        da = 0;
+      } else if (!userHasDamage && !popHasDamage) {
+        da = 100;
+      } else {
+        const unionSet = new Set([...userDamages, ...pop.damages]);
+        const totalMentioned = unionSet.size;
+        if (totalMentioned === 0) {
+          da = 100;
+        } else {
+          let agreedCount = 0;
+          unionSet.forEach((dmg) => {
+            if (userDamages.includes(dmg) && pop.damages.includes(dmg)) {
+              agreedCount++;
+            }
+          });
+          da = (agreedCount / totalMentioned) * 40 + 60;
+        }
+      }
+
+      // --- F. WEIGHTED OVERALL ACCURACY (a) ---
+      const a1 =
+        effectiveUserColor === "Normal/BN" && pop.popColor === "Normal/BN"
+          ? 0
+          : 1;
+      const a2 =
+        effectiveUserStrike === "Normal" && pop.popStrike === "Normal" ? 0 : 1;
+      const a3 = !userHasStar && !pop.popHasStar ? 0 : 1;
+      const a4 = !userHasDamage && !popHasDamage ? 0 : 1;
+
+      const numerator =
+        ga + ca * 0.2 * a1 + pa * 0.2 * a2 + ba * 0.1 * a3 + da * 0.4 * a4;
+      const denominator = 1 + 0.2 * a1 + 0.2 * a2 + 0.1 * a3 + 0.4 * a4;
+      const rawAccuracy = numerator / denominator;
+      accuracyScore = Math.round(rawAccuracy);
+
+      // --- G. ELO SCORE FORMULA ---
+      // score = floor(0.1 * a - (sqrt(elo) / 5)), elo min = 0
+      eloDelta = Math.floor(0.1 * rawAccuracy - Math.sqrt(userGraderWeight) / 5);
+      updatedUserElo = Math.max(0, userGraderWeight + eloDelta);
+
+      // Build human-readable summaries for the modal
+      if (pop.isDetails) {
+        popularSummary = `${pop.closestDetailsKey} Details${
+          pop.damages.length > 0 ? ` (${pop.damages.join(", ")})` : ""
+        }`;
+      } else {
+        popularSummary = `Grade ${pop.snappedStep.label}${
+          pop.popHasStar ? "*" : ""
+        } | Strike: ${pop.popStrike} | Color: ${pop.popColor}`;
+      }
+
+      if (isDetailsGrade) {
+        const displayUserDamages: string[] = [];
+        if (cleaning !== "None") displayUserDamages.push(cleaning);
+        if (polishing !== "None") displayUserDamages.push(polishing);
+        if (environmental !== "None") displayUserDamages.push(environmental);
+        if (holed) displayUserDamages.push("Holed");
+        if (bent) displayUserDamages.push("Bent");
+        if (exJewelry) displayUserDamages.push("Ex Jewelry");
+        if (damaged) displayUserDamages.push("Damaged");
+        if (altered) displayUserDamages.push("Altered");
+
+        userSummary = `${detailsGrade} Details${
+          displayUserDamages.length > 0
+            ? ` (${displayUserDamages.join(", ")})`
+            : ""
+        }`;
+      } else {
+        userSummary = `Grade ${numericGrade}${
+          designation !== "None" ? ` (${designation})` : ""
+        } | Strike: ${strikeType} | Color: ${colorType}`;
+      }
+    }
+
+    // 2. Update User ELO in Supabase first (if above threshold), then compute new effective weight
+    if (!isLowWeight && userId) {
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .update({ grader_weight: updatedUserElo })
+        .eq("id", userId);
+
+      if (profileError) {
+        console.error("Error updating user ELO:", profileError);
+      } else {
+        setUserGraderWeight(updatedUserElo);
+      }
+    }
+
+    const effectiveWeight = Math.floor(updatedUserElo / 100);
+    const newTotalWeight = oldTotalWeight + effectiveWeight;
+
+    // 3. Recalculate Coin Row Scores using the updated user weight
     const newConditionScore =
       newTotalWeight > 0
         ? (currentPhoto.condition_score * oldTotalWeight +
@@ -215,7 +568,6 @@ export default function GradingPage() {
     };
 
     if (!isDetailsGrade) {
-      // 2. Strike / Proof Score
       const userProofScore = STRIKE_MAP[strikeType] || 10;
       updates.proof_score =
         newTotalWeight > 0
@@ -224,42 +576,40 @@ export default function GradingPage() {
             newTotalWeight
           : currentPhoto.proof_score;
 
-      // 3. Beauty Score (* or +*)
       const hasStar = designation === "*" || designation === "+*";
       updates.beauty_score =
         currentPhoto.beauty_score +
         (hasStar ? effectiveWeight : -effectiveWeight);
 
-      // 4. Color Score
       let colorDelta = 0;
-      if (colorType === "RB") {
-        colorDelta = effectiveWeight;
-      } else if (colorType === "RD") {
-        colorDelta = 2 * effectiveWeight;
-      } else {
-        colorDelta = -effectiveWeight;
-      }
+      if (colorType === "RB") colorDelta = effectiveWeight;
+      else if (colorType === "RD") colorDelta = 2 * effectiveWeight;
+      else colorDelta = -effectiveWeight;
       updates.color_score = currentPhoto.color_score + colorDelta;
     } else {
-      // 5. Details Grade Damages
       let cleaningDelta = 0;
       if (cleaning === "Cleaned") cleaningDelta = effectiveWeight;
-      else if (cleaning === "Harshly Cleaned") cleaningDelta = 2 * effectiveWeight;
+      else if (cleaning === "Harshly Cleaned")
+        cleaningDelta = 2 * effectiveWeight;
       else cleaningDelta = -effectiveWeight;
 
       let polishingDelta = 0;
       if (polishing === "Polished") polishingDelta = effectiveWeight;
-      else if (polishing === "Harshly Polished") polishingDelta = 2 * effectiveWeight;
+      else if (polishing === "Harshly Polished")
+        polishingDelta = 2 * effectiveWeight;
       else polishingDelta = -effectiveWeight;
 
       let environmentalDelta = 0;
-      if (environmental === "Environmental Damage") environmentalDelta = effectiveWeight;
-      else if (environmental === "Heavy Environmental Damage") environmentalDelta = 2 * effectiveWeight;
+      if (environmental === "Environmental Damage")
+        environmentalDelta = effectiveWeight;
+      else if (environmental === "Heavy Environmental Damage")
+        environmentalDelta = 2 * effectiveWeight;
       else environmentalDelta = -effectiveWeight;
 
       updates.cleaning = currentPhoto.cleaning + cleaningDelta;
       updates.polishing = currentPhoto.polishing + polishingDelta;
-      updates.environmental_damage = currentPhoto.environmental_damage + environmentalDelta;
+      updates.environmental_damage =
+        currentPhoto.environmental_damage + environmentalDelta;
 
       updates.holed =
         currentPhoto.holed + (holed ? effectiveWeight : -effectiveWeight);
@@ -283,17 +633,21 @@ export default function GradingPage() {
       console.error("Error submitting grade:", error);
       alert("Failed to submit grade. Please try again.");
     } else {
-      setSubmitSuccess("Grade submitted and scores recalculated successfully!");
-      setTimeout(() => {
-        fetchRandomPhoto();
-      }, 1500);
+      setSubmissionResult({
+        isLowWeight,
+        popularSummary,
+        userSummary,
+        accuracy: accuracyScore,
+        eloChange: eloDelta,
+      });
+      setShowModal(true);
     }
   }
 
   const effectiveWeight = Math.floor(userGraderWeight / 100);
 
   return (
-    <main className="min-h-screen p-8 bg-blue-50 text-black">
+    <main className="min-h-screen p-8 bg-blue-50 text-black relative">
       <div className="max-w-4xl mx-auto">
         {/* Header Section */}
         <div className="flex justify-between items-center mb-8">
@@ -329,12 +683,6 @@ export default function GradingPage() {
           </div>
         </div>
 
-        {submitSuccess && (
-          <div className="mb-6 p-4 bg-green-100 border border-green-400 text-green-800 rounded-lg font-semibold text-center">
-            {submitSuccess}
-          </div>
-        )}
-
         <div className="bg-white p-6 rounded-lg shadow border space-y-8">
           {/* IMAGE DISPLAY SLOTS */}
           <div>
@@ -352,7 +700,7 @@ export default function GradingPage() {
               </div>
             ) : !currentPhoto.reverse_url ? (
               /* Single Full Width Obverse Image Slot (2:1 Aspect Ratio) */
-              <div className="flex flex-col items-center max-w-2xl mx-auto">
+              <div className="flex flex-col items-center w-full">
                 <span className="font-bold text-sm text-gray-700 mb-2">
                   Obverse (Front)
                 </span>
@@ -655,6 +1003,73 @@ export default function GradingPage() {
           </div>
         </div>
       </div>
+
+      {/* RESULTS POPUP MODAL */}
+      {showModal && submissionResult && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-6 text-center">
+            {submissionResult.isLowWeight ? (
+              <div className="py-4">
+                <p className="text-xl font-bold text-gray-800">
+                  thanks for your submission
+                </p>
+              </div>
+            ) : (
+              <>
+                <h3 className="text-2xl font-bold text-gray-800">
+                  Grading Results
+                </h3>
+                <div className="space-y-4 text-left bg-gray-50 p-4 rounded-xl border text-sm">
+                  <div>
+                    <span className="font-bold text-gray-700 block">
+                      Popular Grade:
+                    </span>
+                    <span className="text-gray-900">
+                      {submissionResult.popularSummary}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="font-bold text-gray-700 block">
+                      Your Grade:
+                    </span>
+                    <span className="text-gray-900">
+                      {submissionResult.userSummary}
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t flex justify-between items-center">
+                    <span className="font-bold text-gray-700">
+                      Accuracy Score:
+                    </span>
+                    <span className="text-lg font-extrabold text-blue-600">
+                      {submissionResult.accuracy}/100
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-gray-700">ELO Change:</span>
+                    <span
+                      className={`text-lg font-extrabold ${
+                        (submissionResult.eloChange || 0) >= 0
+                          ? "text-green-600"
+                          : "text-red-600"
+                      }`}
+                    >
+                      {(submissionResult.eloChange || 0) >= 0 ? "+" : ""}
+                      {submissionResult.eloChange}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button
+              onClick={fetchRandomPhoto}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition shadow"
+            >
+              Next Coin →
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
