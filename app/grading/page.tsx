@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 
-const MIN_ACCEPTED_WEIGHT = 10;
+const MIN_ACCEPTED_WEIGHT = 5;
 
 const NUMERIC_GRADES = [
   1, 2, 3, 4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 53, 55, 58, 60,
@@ -104,10 +104,19 @@ const GRADE_STEPS: GradeStep[] = (() => {
   return steps;
 })();
 
-/**
- * Snaps a continuous condition_score to the nearest discrete whole or "+" half-grade,
- * giving whole grades double the interval width of "+" half-grades (3:1 split per step).
- */
+function getGradePrefix(val: number): string {
+  if (val >= 60) return "MS";
+  if (val >= 50) return "AU";
+  if (val >= 40) return "XF";
+  if (val >= 25) return "VF";
+  if (val >= 12) return "F";
+  if (val >= 8) return "VG";
+  if (val >= 4) return "G";
+  if (val === 3) return "AG";
+  if (val === 2) return "FR";
+  return "P";
+}
+
 function snapConditionScore(score: number): { step: GradeStep; stepIndex: number } {
   if (score <= GRADE_STEPS[0].value) {
     return { step: GRADE_STEPS[0], stepIndex: 0 };
@@ -122,8 +131,6 @@ function snapConditionScore(score: number): { step: GradeStep; stepIndex: number
     const next = GRADE_STEPS[i + 1];
     if (score >= curr.value && score <= next.value) {
       const span = next.value - curr.value;
-      // Whole grade gets 75% (3/4) of the interval to the adjacent "+" grade;
-      // "+" grade gets 25% (1/4) on each side (total 50% width vs 100% width for whole).
       const cutoff = !curr.isPlus
         ? curr.value + span * 0.75
         : curr.value + span * 0.25;
@@ -253,7 +260,6 @@ export default function GradingPage() {
     fetchRandomPhoto();
   }, []);
 
-  // Extract popular specifications from the coin row BEFORE updating with user's submission
   function getPopularSpecs(photo: CoinPhoto) {
     const isDetails =
       photo.cleaning > 0 ||
@@ -267,7 +273,6 @@ export default function GradingPage() {
     const snapped = snapConditionScore(photo.condition_score);
     const weight = photo.total_grader_weight > 0 ? photo.total_grader_weight : 1;
 
-    // Popular Details Grade (closest DETAILS_GRADE_MAP key)
     let closestDetailsKey = "VF";
     let minDetailsDiff = Infinity;
     for (const [k, val] of Object.entries(DETAILS_GRADE_MAP)) {
@@ -278,7 +283,6 @@ export default function GradingPage() {
       }
     }
 
-    // Popular Strike
     let popStrike = "Normal";
     let minStrikeDiff = Infinity;
     for (const [k, val] of Object.entries(STRIKE_MAP)) {
@@ -289,20 +293,17 @@ export default function GradingPage() {
       }
     }
 
-    // Popular Color
     const colorRatio = photo.color_score / weight;
     let popColor = "Normal/BN";
     if (colorRatio >= 1.5) popColor = "RD";
     else if (colorRatio >= 0.5) popColor = "RB";
 
-    // Popular Beauty Star (*)
     const popHasStar = photo.beauty_score > 0;
     let popDesignation = "None";
     if (snapped.step.isPlus && popHasStar) popDesignation = "+*";
     else if (snapped.step.isPlus) popDesignation = "+";
     else if (popHasStar) popDesignation = "*";
 
-    // Popular Damages (using multi-stage ratio > 1.5 for Harshly/Heavy vs Tier 1)
     const damages: string[] = [];
     if (photo.cleaning > 0) {
       damages.push(
@@ -345,7 +346,6 @@ export default function GradingPage() {
 
     setSubmitting(true);
 
-    // 1. Compute User's Submitted Condition Value & Snapped Step
     let userConditionScore = 0;
     if (isDetailsGrade) {
       userConditionScore = DETAILS_GRADE_MAP[detailsGrade] || 20;
@@ -374,7 +374,6 @@ export default function GradingPage() {
     let userSummary = "";
 
     if (!isLowWeight) {
-      // --- A. GRADE ACCURACY (ga) ---
       const userGradeVal = isDetailsGrade
         ? DETAILS_GRADE_MAP[detailsGrade]
         : userSnapped.step.value;
@@ -399,7 +398,7 @@ export default function GradingPage() {
         else if (pointDiff <= 4.5) ga = 55;
         else if (pointDiff <= 5.0) ga = 50;
         else if (pointDiff <= 5.5) ga = 45;
-        else ga = 40; // 6-10 points apart
+        else ga = 40;
       } else {
         const userStepIdx = isDetailsGrade
           ? snapConditionScore(DETAILS_GRADE_MAP[detailsGrade]).stepIndex
@@ -412,7 +411,6 @@ export default function GradingPage() {
         ga = Math.max(0, 100 - halfGradesOff * 7);
       }
 
-      // --- B. COLOR ACCURACY (ca) ---
       const effectiveUserColor = isDetailsGrade ? "Normal/BN" : colorType;
       let ca = 0;
       if (effectiveUserColor === pop.popColor) {
@@ -425,10 +423,9 @@ export default function GradingPage() {
       ) {
         ca = 50;
       } else {
-        ca = 0; // RD vs Normal/BN or Normal/BN vs RD
+        ca = 0;
       }
 
-      // --- C. PROOF / STRIKE ACCURACY (pa) ---
       const effectiveUserStrike = isDetailsGrade ? "Normal" : strikeType;
       const userStrikeIdx = STRIKE_OPTIONS.indexOf(effectiveUserStrike);
       const popStrikeIdx = STRIKE_OPTIONS.indexOf(pop.popStrike);
@@ -439,14 +436,12 @@ export default function GradingPage() {
       else if (strikeDiff === 1) pa = 70;
       else if (strikeDiff === 2) pa = 40;
       else if (strikeDiff === 3) pa = 10;
-      else pa = 0; // 4 or 5 apart
+      else pa = 0;
 
-      // --- D. BEAUTY ACCURACY (ba) ---
       const userHasStar =
         !isDetailsGrade && (designation === "*" || designation === "+*");
       const ba = userHasStar === pop.popHasStar ? 100 : 0;
 
-      // --- E. DAMAGE ACCURACY (da) ---
       const userDamages: string[] = [];
       if (isDetailsGrade) {
         if (cleaning !== "None") userDamages.push(cleaning);
@@ -482,7 +477,6 @@ export default function GradingPage() {
         }
       }
 
-      // --- F. WEIGHTED OVERALL ACCURACY (a) ---
       const a1 =
         effectiveUserColor === "Normal/BN" && pop.popColor === "Normal/BN"
           ? 0
@@ -490,7 +484,7 @@ export default function GradingPage() {
       const a2 =
         effectiveUserStrike === "Normal" && pop.popStrike === "Normal" ? 0 : 1;
       const a3 = !userHasStar && !pop.popHasStar ? 0 : 1;
-      const a4 = !userHasDamage && !popHasDamage ? 0 : 1;
+      const a4 = !userHasDamage && !pop.popHasDamage ? 0 : 1;
 
       const numerator =
         ga + ca * 0.2 * a1 + pa * 0.2 * a2 + ba * 0.1 * a3 + da * 0.4 * a4;
@@ -498,18 +492,15 @@ export default function GradingPage() {
       const rawAccuracy = numerator / denominator;
       accuracyScore = Math.round(rawAccuracy);
 
-      // --- G. ELO SCORE FORMULA ---
-      // score = floor(0.1 * a - (sqrt(elo) / 5)), elo min = 0
       eloDelta = Math.floor(0.1 * rawAccuracy - Math.sqrt(userGraderWeight) / 5);
       updatedUserElo = Math.max(0, userGraderWeight + eloDelta);
 
-      // Build human-readable summaries for the modal
       if (pop.isDetails) {
         popularSummary = `${pop.closestDetailsKey} Details${
           pop.damages.length > 0 ? ` (${pop.damages.join(", ")})` : ""
         }`;
       } else {
-        popularSummary = `Grade ${pop.snappedStep.label}${
+        popularSummary = `${getGradePrefix(pop.snappedStep.baseGrade)} ${pop.snappedStep.label}${
           pop.popHasStar ? "*" : ""
         } | Strike: ${pop.popStrike} | Color: ${pop.popColor}`;
       }
@@ -531,13 +522,12 @@ export default function GradingPage() {
             : ""
         }`;
       } else {
-        userSummary = `Grade ${numericGrade}${
+        userSummary = `${getGradePrefix(numericGrade)} ${numericGrade}${
           designation !== "None" ? ` (${designation})` : ""
         } | Strike: ${strikeType} | Color: ${colorType}`;
       }
     }
 
-    // 2. Update User ELO in Supabase first (if above threshold), then compute new effective weight
     if (!isLowWeight && userId) {
       const { error: profileError } = await supabase
         .from("profiles")
@@ -554,7 +544,6 @@ export default function GradingPage() {
     const effectiveWeight = Math.floor(updatedUserElo / 100);
     const newTotalWeight = oldTotalWeight + effectiveWeight;
 
-    // 3. Recalculate Coin Row Scores using the updated user weight
     const newConditionScore =
       newTotalWeight > 0
         ? (currentPhoto.condition_score * oldTotalWeight +
@@ -797,7 +786,7 @@ export default function GradingPage() {
                   >
                     {NUMERIC_GRADES.map((val) => (
                       <option key={val} value={val}>
-                        MS/PR-{val} (Grade {val})
+                        {getGradePrefix(val)} {val} (Grade {val})
                       </option>
                     ))}
                   </select>
