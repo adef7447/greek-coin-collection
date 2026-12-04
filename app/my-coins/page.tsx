@@ -5,7 +5,9 @@ import { useEffect, useState, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 
-const ITEMS_PER_PAGE = 15;
+const PAGE_SIZE_OPTIONS = [1, 3, 9, 15, 30, 60, 120, 240, 360, 480];
+const MAX_VISIBLE_PAGES = 21;
+const HALF_WINDOW = 10;
 
 // Helper map for numeric conditions to friendly grade labels
 const CONDITION_MAP: { [key: number]: string } = {
@@ -83,6 +85,7 @@ function MyCoinsContent() {
 
   // View mode & pagination state
   const [viewMode, setViewMode] = useState<"list" | "album">("list");
+  const [itemsPerPage, setItemsPerPage] = useState(15);
   const [startPage, setStartPage] = useState(1);
   const [endPage, setEndPage] = useState(1);
 
@@ -279,19 +282,25 @@ function MyCoinsContent() {
     fetchMyCollection();
   }, [router, targetUserId]);
 
-  // Keep pagination bounds valid if coins are removed
+  // Keep pagination bounds valid if coins are removed or page size changes
   useEffect(() => {
-    const maxPages = Math.max(1, Math.ceil(userCoins.length / ITEMS_PER_PAGE));
+    const maxPages = Math.max(1, Math.ceil(userCoins.length / itemsPerPage));
     if (startPage > maxPages) setStartPage(maxPages);
     if (endPage > maxPages) setEndPage(maxPages);
-  }, [userCoins.length, startPage, endPage]);
+  }, [userCoins.length, itemsPerPage, startPage, endPage]);
 
   // Pagination calculations
-  const totalPages = Math.ceil(userCoins.length / ITEMS_PER_PAGE);
-  const startIndex = (startPage - 1) * ITEMS_PER_PAGE;
-  const endIndex = endPage * ITEMS_PER_PAGE;
+  const totalPages = Math.ceil(userCoins.length / itemsPerPage);
+  const startIndex = (startPage - 1) * itemsPerPage;
+  const endIndex = endPage * itemsPerPage;
   const visibleCoins = userCoins.slice(startIndex, endIndex);
   const hasMore = endIndex < userCoins.length;
+
+  const handleItemsPerPageChange = (newSize: number) => {
+    setItemsPerPage(newSize);
+    setStartPage(1);
+    setEndPage(1);
+  };
 
   const handlePageSelect = (page: number) => {
     setStartPage(page);
@@ -306,10 +315,24 @@ function MyCoinsContent() {
   const renderPagination = () => {
     if (totalPages === 0) return null;
 
+    // Window of at most 21 pages, centered on the current page when possible
+    const currentPage = endPage;
+    let windowStart = Math.max(1, currentPage - HALF_WINDOW);
+    let windowEnd = windowStart + MAX_VISIBLE_PAGES - 1;
+
+    if (windowEnd > totalPages) {
+      windowEnd = totalPages;
+      windowStart = Math.max(1, windowEnd - MAX_VISIBLE_PAGES + 1);
+    }
+
+    const pages: number[] = [];
+    for (let p = windowStart; p <= windowEnd; p++) {
+      pages.push(p);
+    }
+
     return (
       <div className="flex flex-wrap justify-center items-center gap-2 my-6">
-        {Array.from({ length: totalPages }, (_, index) => {
-          const page = index + 1;
+        {pages.map((page) => {
           const isActive = page >= startPage && page <= endPage;
 
           return (
@@ -341,28 +364,50 @@ function MyCoinsContent() {
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
       <div className="max-w-6xl mx-auto">
-        {/* Top bar: hides title/badge in Album View, keeps Main Collection link anchored */}
+        {/* Top utility bar: Coins per page on top left (List View only), Main Page link on top right */}
         <div className="flex justify-between items-center mb-4">
           <div>
             {viewMode === "list" && (
-              <>
-                <h1 className="text-4xl font-bold">
-                  {isReadOnly ? `${binderOwnerName}'s Binder` : "My Personal Binder"}
-                </h1>
-                {isReadOnly && (
-                  <p className="text-sm font-semibold text-amber-600 mt-1">
-                    🔒 Viewing in Read-Only Mode
-                  </p>
-                )}
-              </>
+              <div className="flex items-center gap-2">
+                <label htmlFor="coins-per-page" className="text-sm font-semibold text-gray-700">
+                  Coins per page:
+                </label>
+                <select
+                  id="coins-per-page"
+                  value={itemsPerPage}
+                  onChange={(e) => handleItemsPerPageChange(Number(e.target.value))}
+                  className="border border-blue-200 rounded px-2.5 py-1 text-sm font-semibold bg-white text-blue-900 shadow-sm outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {PAGE_SIZE_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
+
           <Link href="/" className="text-blue-600 font-semibold underline hover:text-blue-800">
-            ← Main Collection
+            ← Main Page
           </Link>
         </div>
 
-        {/* Centered Album View / List View toggle button below Main Collection */}
+        {/* Binder title (List View only) */}
+        {viewMode === "list" && (
+          <div className="mb-4">
+            <h1 className="text-4xl font-bold">
+              {isReadOnly ? `${binderOwnerName}'s Binder` : "My Personal Binder"}
+            </h1>
+            {isReadOnly && (
+              <p className="text-sm font-semibold text-amber-600 mt-1">
+                🔒 Viewing in Read-Only Mode
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Centered Album View / List View toggle button */}
         <div className="flex justify-center mb-8">
           <button
             onClick={() => setViewMode((prev) => (prev === "list" ? "album" : "list"))}
