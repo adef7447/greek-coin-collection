@@ -5,6 +5,8 @@ import { useEffect, useState, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 
+const ITEMS_PER_PAGE = 15;
+
 // Helper map for numeric conditions to friendly grade labels
 const CONDITION_MAP: { [key: number]: string } = {
   1: "P (Poor)",
@@ -78,6 +80,11 @@ function MyCoinsContent() {
   const [userCoins, setUserCoins] = useState<any[]>([]);
   const [binderOwnerName, setBinderOwnerName] = useState("");
   const [isReadOnly, setIsReadOnly] = useState(false);
+
+  // View mode & pagination state
+  const [viewMode, setViewMode] = useState<"list" | "album">("list");
+  const [startPage, setStartPage] = useState(1);
+  const [endPage, setEndPage] = useState(1);
 
   // Track save status per card
   const [saveStatus, setSaveStatus] = useState<{ [userCoinId: number]: "Idle" | "Saving..." | "Saved!" }>({});
@@ -267,8 +274,61 @@ function MyCoinsContent() {
   }, []);
 
   useEffect(() => {
+    setStartPage(1);
+    setEndPage(1);
     fetchMyCollection();
   }, [router, targetUserId]);
+
+  // Keep pagination bounds valid if coins are removed
+  useEffect(() => {
+    const maxPages = Math.max(1, Math.ceil(userCoins.length / ITEMS_PER_PAGE));
+    if (startPage > maxPages) setStartPage(maxPages);
+    if (endPage > maxPages) setEndPage(maxPages);
+  }, [userCoins.length, startPage, endPage]);
+
+  // Pagination calculations
+  const totalPages = Math.ceil(userCoins.length / ITEMS_PER_PAGE);
+  const startIndex = (startPage - 1) * ITEMS_PER_PAGE;
+  const endIndex = endPage * ITEMS_PER_PAGE;
+  const visibleCoins = userCoins.slice(startIndex, endIndex);
+  const hasMore = endIndex < userCoins.length;
+
+  const handlePageSelect = (page: number) => {
+    setStartPage(page);
+    setEndPage(page);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleShowMore = () => {
+    setEndPage((prev) => Math.min(totalPages, prev + 1));
+  };
+
+  const renderPagination = () => {
+    if (totalPages === 0) return null;
+
+    return (
+      <div className="flex flex-wrap justify-center items-center gap-2 my-6">
+        {Array.from({ length: totalPages }, (_, index) => {
+          const page = index + 1;
+          const isActive = page >= startPage && page <= endPage;
+
+          return (
+            <button
+              key={page}
+              onClick={() => handlePageSelect(page)}
+              className={`px-3 py-1.5 rounded text-sm font-semibold border transition ${
+                isActive
+                  ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                  : "bg-white text-blue-700 border-blue-200 hover:bg-blue-100"
+              }`}
+            >
+              {page}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
 
   if (loading) {
     return (
@@ -281,15 +341,20 @@ function MyCoinsContent() {
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
       <div className="max-w-6xl mx-auto">
-        <div className="flex justify-between items-center mb-8">
+        {/* Top bar: hides title/badge in Album View, keeps Main Collection link anchored */}
+        <div className="flex justify-between items-center mb-4">
           <div>
-            <h1 className="text-4xl font-bold">
-              {isReadOnly ? `${binderOwnerName}'s Binder` : "My Personal Binder"}
-            </h1>
-            {isReadOnly && (
-              <p className="text-sm font-semibold text-amber-600 mt-1">
-                🔒 Viewing in Read-Only Mode
-              </p>
+            {viewMode === "list" && (
+              <>
+                <h1 className="text-4xl font-bold">
+                  {isReadOnly ? `${binderOwnerName}'s Binder` : "My Personal Binder"}
+                </h1>
+                {isReadOnly && (
+                  <p className="text-sm font-semibold text-amber-600 mt-1">
+                    🔒 Viewing in Read-Only Mode
+                  </p>
+                )}
+              </>
             )}
           </div>
           <Link href="/" className="text-blue-600 font-semibold underline hover:text-blue-800">
@@ -297,144 +362,194 @@ function MyCoinsContent() {
           </Link>
         </div>
 
-        {userCoins.length === 0 ? (
-          <div className="bg-white p-8 rounded shadow text-center text-gray-500">
-            {isReadOnly ? "This collector has no coins in their binder." : "You don't own any coins yet! Head back to the main catalog to add some."}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {userCoins.map((uc) => {
-              const coin = uc.coins;
-              const hasCustomImage = editStates[uc.id]?.image1 || editStates[uc.id]?.image2;
+        {/* Centered Album View / List View toggle button below Main Collection */}
+        <div className="flex justify-center mb-8">
+          <button
+            onClick={() => setViewMode((prev) => (prev === "list" ? "album" : "list"))}
+            className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow transition"
+          >
+            {viewMode === "list" ? "Album View" : "List View"}
+          </button>
+        </div>
 
-              if (!coin) return null;
+        {/* Blank canvas in Album View; full paginated binder in List View */}
+        {viewMode === "list" && (
+          <>
+            {userCoins.length === 0 ? (
+              <div className="bg-white p-8 rounded shadow text-center text-gray-500">
+                {isReadOnly
+                  ? "This collector has no coins in their binder."
+                  : "You don't own any coins yet! Head back to the main catalog to add some."}
+              </div>
+            ) : (
+              <>
+                {/* Top Pagination */}
+                {renderPagination()}
 
-              const conditionLabel = CONDITION_MAP[uc.condition] || `Unknown (${uc.condition})`;
-              const damageLabel = decodeDamageSignature(uc.damage);
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {visibleCoins.map((uc) => {
+                    const coin = uc.coins;
+                    const hasCustomImage = editStates[uc.id]?.image1 || editStates[uc.id]?.image2;
 
-              return (
-                <div key={uc.id} className="border p-4 rounded bg-white shadow flex flex-col justify-between">
-                  <div>
-                    <div className="flex justify-between items-start">
-                      <h2 className="text-2xl font-bold mb-2">{coin.name}</h2>
+                    if (!coin) return null;
 
-                      {!isReadOnly && saveStatus[uc.id] !== "Idle" && (
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${
-                          saveStatus[uc.id] === "Saving..." ? "bg-amber-100 text-amber-800" : "bg-green-100 text-green-800"
-                        }`}>
-                          {saveStatus[uc.id]}
-                        </span>
-                      )}
-                    </div>
+                    const conditionLabel = CONDITION_MAP[uc.condition] || `Unknown (${uc.condition})`;
+                    const damageLabel = decodeDamageSignature(uc.damage);
 
-                    <div className="space-y-2 mt-4 mb-4">
-                      {hasCustomImage ? (
-                        <>
-                          {editStates[uc.id]?.image1 && (
-                            <img
-                              src={editStates[uc.id].image1}
-                              alt="Custom obverse view"
-                              className="w-full h-48 object-contain rounded border bg-gray-50"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).src = "https://placehold.co/400?text=Invalid+Image+1+URL";
-                              }}
-                            />
-                          )}
-                          {editStates[uc.id]?.image2 && (
-                            <img
-                              src={editStates[uc.id].image2}
-                              alt="Custom reverse view"
-                              className="w-full h-48 object-contain rounded border bg-gray-50"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).src = "https://placehold.co/400?text=Invalid+Image+2+URL";
-                              }}
-                            />
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <img
-                            src={coin.obverse_url}
-                            alt={`${coin.name} Default Obverse`}
-                            className="w-full h-48 object-contain rounded border"
-                          />
-                          <img
-                            src={coin.reverse_url}
-                            alt={`${coin.name} Default Reverse`}
-                            className="w-full h-48 object-contain rounded border mt-2"
-                          />
-                        </>
-                      )}
-                    </div>
+                    return (
+                      <div key={uc.id} className="border p-4 rounded bg-white shadow flex flex-col justify-between">
+                        <div>
+                          <div className="flex justify-between items-start">
+                            <h2 className="text-2xl font-bold mb-2">{coin.name}</h2>
 
-                    <div className="text-sm space-y-1 text-gray-700">
-                      <p><strong>Year:</strong> {coin.year}</p>
-                      <p><strong>Denomination:</strong> {coin.denomination}</p>
-                      <p><strong>Metal:</strong> {coin.metal}</p>
-                      <p><strong>Grade:</strong> <span className="font-semibold text-blue-900">{conditionLabel}</span></p>
-                      <p><strong>Damage Details:</strong> <span className={damageLabel !== "None" ? "text-red-600 font-semibold" : "text-gray-500"}>{damageLabel}</span></p>
-                    </div>
-                  </div>
+                            {!isReadOnly && saveStatus[uc.id] !== "Idle" && (
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                                  saveStatus[uc.id] === "Saving..."
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-green-100 text-green-800"
+                                }`}
+                              >
+                                {saveStatus[uc.id]}
+                              </span>
+                            )}
+                          </div>
 
-                  <div>
-                    {isReadOnly ? (
-                      editStates[uc.id]?.notes && (
-                        <div className="mt-4 p-2.5 bg-gray-50 rounded border text-xs text-gray-600">
-                          <strong>Collector Notes:</strong> {editStates[uc.id].notes}
+                          <div className="space-y-2 mt-4 mb-4">
+                            {hasCustomImage ? (
+                              <>
+                                {editStates[uc.id]?.image1 && (
+                                  <img
+                                    src={editStates[uc.id].image1}
+                                    alt="Custom obverse view"
+                                    className="w-full h-48 object-contain rounded border bg-gray-50"
+                                    onError={(e) => {
+                                      (e.target as HTMLImageElement).src =
+                                        "https://placehold.co/400?text=Invalid+Image+1+URL";
+                                    }}
+                                  />
+                                )}
+                                {editStates[uc.id]?.image2 && (
+                                  <img
+                                    src={editStates[uc.id].image2}
+                                    alt="Custom reverse view"
+                                    className="w-full h-48 object-contain rounded border bg-gray-50"
+                                    onError={(e) => {
+                                      (e.target as HTMLImageElement).src =
+                                        "https://placehold.co/400?text=Invalid+Image+2+URL";
+                                    }}
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <img
+                                  src={coin.obverse_url}
+                                  alt={`${coin.name} Default Obverse`}
+                                  className="w-full h-48 object-contain rounded border"
+                                />
+                                <img
+                                  src={coin.reverse_url}
+                                  alt={`${coin.name} Default Reverse`}
+                                  className="w-full h-48 object-contain rounded border mt-2"
+                                />
+                              </>
+                            )}
+                          </div>
+
+                          <div className="text-sm space-y-1 text-gray-700">
+                            <p><strong>Year:</strong> {coin.year}</p>
+                            <p><strong>Denomination:</strong> {coin.denomination}</p>
+                            <p><strong>Metal:</strong> {coin.metal}</p>
+                            <p>
+                              <strong>Grade:</strong>{" "}
+                              <span className="font-semibold text-blue-900">{conditionLabel}</span>
+                            </p>
+                            <p>
+                              <strong>Damage Details:</strong>{" "}
+                              <span className={damageLabel !== "None" ? "text-red-600 font-semibold" : "text-gray-500"}>
+                                {damageLabel}
+                              </span>
+                            </p>
+                          </div>
                         </div>
-                      )
-                    ) : (
-                      <div className="mt-6 pt-4 border-t border-gray-100 mb-4">
-                        <div className="flex flex-wrap gap-2 items-center justify-between">
-                          <div className="flex flex-col">
-                            <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 1 URL</span>
-                            <input
-                              type="text"
-                              placeholder="Link 1"
-                              value={editStates[uc.id]?.image1 || ""}
-                              onChange={(e) => handleInputChange(uc.id, "image1", e.target.value)}
-                              className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
-                            />
-                          </div>
 
-                          <div className="flex flex-col">
-                            <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 2 URL</span>
-                            <input
-                              type="text"
-                              placeholder="Link 2"
-                              value={editStates[uc.id]?.image2 || ""}
-                              onChange={(e) => handleInputChange(uc.id, "image2", e.target.value)}
-                              className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
-                            />
-                          </div>
+                        <div>
+                          {isReadOnly ? (
+                            editStates[uc.id]?.notes && (
+                              <div className="mt-4 p-2.5 bg-gray-50 rounded border text-xs text-gray-600">
+                                <strong>Collector Notes:</strong> {editStates[uc.id].notes}
+                              </div>
+                            )
+                          ) : (
+                            <div className="mt-6 pt-4 border-t border-gray-100 mb-4">
+                              <div className="flex flex-wrap gap-2 items-center justify-between">
+                                <div className="flex flex-col">
+                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 1 URL</span>
+                                  <input
+                                    type="text"
+                                    placeholder="Link 1"
+                                    value={editStates[uc.id]?.image1 || ""}
+                                    onChange={(e) => handleInputChange(uc.id, "image1", e.target.value)}
+                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                  />
+                                </div>
 
-                          <div className="flex flex-col">
-                            <span className="text-[10px] text-gray-500 font-bold mb-0.5">Notes</span>
-                            <input
-                              type="text"
-                              placeholder="Write..."
-                              value={editStates[uc.id]?.notes || ""}
-                              onChange={(e) => handleInputChange(uc.id, "notes", e.target.value)}
-                              className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
-                            />
-                          </div>
+                                <div className="flex flex-col">
+                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 2 URL</span>
+                                  <input
+                                    type="text"
+                                    placeholder="Link 2"
+                                    value={editStates[uc.id]?.image2 || ""}
+                                    onChange={(e) => handleInputChange(uc.id, "image2", e.target.value)}
+                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col">
+                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">Notes</span>
+                                  <input
+                                    type="text"
+                                    placeholder="Write..."
+                                    value={editStates[uc.id]?.notes || ""}
+                                    onChange={(e) => handleInputChange(uc.id, "notes", e.target.value)}
+                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {!isReadOnly && (
+                            <button
+                              onClick={() => removeCoin(uc.id)}
+                              className="w-full bg-red-100 hover:bg-red-200 text-red-700 hover:text-red-800 text-xs font-bold py-2 rounded transition"
+                            >
+                              Remove from Binder
+                            </button>
+                          )}
                         </div>
                       </div>
-                    )}
-
-                    {!isReadOnly && (
-                      <button
-                        onClick={() => removeCoin(uc.id)}
-                        className="w-full bg-red-100 hover:bg-red-200 text-red-700 hover:text-red-800 text-xs font-bold py-2 rounded transition"
-                      >
-                        Remove from Binder
-                      </button>
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
+
+                {/* Bottom Show More & Pagination */}
+                <div className="mt-8 flex flex-col items-center">
+                  {hasMore && (
+                    <button
+                      onClick={handleShowMore}
+                      className="px-6 py-2.5 rounded-md bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 font-semibold shadow-sm transition"
+                    >
+                      Show More
+                    </button>
+                  )}
+
+                  {renderPagination()}
+                </div>
+              </>
+            )}
+          </>
         )}
       </div>
     </main>
