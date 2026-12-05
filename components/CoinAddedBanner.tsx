@@ -121,13 +121,13 @@ export function useCoinAddedBanner() {
         username: payload.username,
       });
 
-      let cursorMs = 2000;
+      let cursorMs = 3000;
 
       // Phase 2: Completed achievements (max 2s each, max 6s total)
       if (payload.completed.length > 0) {
         const perCompletedMs = Math.min(
-          2000,
-          Math.floor(6000 / payload.completed.length)
+          4000,
+          Math.floor(10000 / payload.completed.length)
         );
         const flipOffsetMs = Math.max(120, Math.floor(perCompletedMs * 0.35));
 
@@ -148,8 +148,8 @@ export function useCoinAddedBanner() {
       // Phase 3: Progressed achievements (max 1s each, max 4s total)
       if (payload.progressed.length > 0) {
         const perProgressMs = Math.min(
-          1000,
-          Math.floor(9000 / payload.progressed.length)
+          2000,
+          Math.floor(14000 / payload.progressed.length)
         );
         const flipOffsetMs = Math.max(80, Math.floor(perProgressMs * 0.35));
 
