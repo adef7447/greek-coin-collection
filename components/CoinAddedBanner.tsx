@@ -149,7 +149,7 @@ export function useCoinAddedBanner() {
       if (payload.progressed.length > 0) {
         const perProgressMs = Math.min(
           1000,
-          Math.floor(4000 / payload.progressed.length)
+          Math.floor(9000 / payload.progressed.length)
         );
         const flipOffsetMs = Math.max(80, Math.floor(perProgressMs * 0.35));
 
