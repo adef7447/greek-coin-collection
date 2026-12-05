@@ -1,13 +1,68 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useRef, Suspense } from "react";
+import { useEffect, useState, useRef, useMemo, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 
 const PAGE_SIZE_OPTIONS = [1, 3, 9, 15, 30, 60, 120, 240, 360, 480];
 const MAX_VISIBLE_PAGES = 21;
 const HALF_WINDOW = 10;
+
+// Album geometric constants (in mm)
+const ALBUM_BG_URL =
+  "https://knrzwjzmvrfpuinvjggg.supabase.co/storage/v1/object/public/coin%20photos/image_2026-12-05_004525546.png";
+const PAGE_W = 183;
+const PAGE_H = 250;
+const EDGE_MARGIN = 20;
+const USABLE_W = PAGE_W - 2 * EDGE_MARGIN; // 143mm
+const USABLE_H = PAGE_H - 2 * EDGE_MARGIN; // 210mm
+const MIN_HOLE_GAP = 9;
+const TITLE_OFFSET_BELOW_HOLE = 4;
+const COIN_TITLE_HEIGHT = 2;
+const BLOCK_TITLE_HEIGHT = 5;
+const BLOCK_TITLE_CLEARANCE = 10;
+
+const ALLOWED_DENOMINATIONS = [
+  0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 40, 50, 100, 250,
+  500, 1000, 2500, 5000, 10000, 20000,
+];
+
+interface CatalogCoin {
+  id: number;
+  name: string;
+  year: number;
+  denomination: number;
+  dimensions: number | string | null;
+}
+
+interface AlbumCoinSlot {
+  coinId: number;
+  cx: number; // center x in mm (front orientation)
+  cy: number; // center y in mm
+  diameter: number; // in mm
+  title: string;
+}
+
+interface AlbumBlockHeading {
+  text: string;
+  y: number; // top y in mm
+}
+
+interface AlbumPageData {
+  pageNumber: number;
+  headings: AlbumBlockHeading[];
+  slots: AlbumCoinSlot[];
+}
+
+interface PackedRow {
+  coins: { coin: CatalogCoin; diameter: number; title: string }[];
+  maxDiameter: number;
+}
+
+type PageElement =
+  | { type: "heading"; text: string; height: number }
+  | { type: "row"; row: PackedRow; height: number };
 
 // Helper map for numeric conditions to friendly grade labels
 const CONDITION_MAP: { [key: number]: string } = {
@@ -70,6 +125,407 @@ function getScoreFromRarity(rarity: number) {
   return 1;                        // Basic
 }
 
+// Parse coin diameter in mm; falls back to 5mm if missing or invalid
+function parseCoinDiameter(dimensions: number | string | null | undefined): number {
+  if (dimensions === null || dimensions === undefined) return 5;
+  if (typeof dimensions === "number") {
+    return Number.isFinite(dimensions) && dimensions > 0 ? dimensions : 5;
+  }
+  const match = String(dimensions).match(/[\d.]+/);
+  if (!match) return 5;
+  const parsed = parseFloat(match[0]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
+}
+
+// Denomination block title formatting
+function getDenominationTitle(d: number): string {
+  if (d === 0.01) return "1 lepton";
+  if (d === 0.02 || d === 0.05 || d === 0.1 || d === 0.2 || d === 0.5) {
+    return `${Math.round(d * 100)} lepta`;
+  }
+  if (d === 0.25) return "1/4 drachma";
+  if (d === 1) return "1 drachma";
+  return `${d} drachmai`;
+}
+
+// Minimum required vertical gap between two consecutive page elements
+function getMinGapBetween(prev: PageElement, next: PageElement): number {
+  if (prev.type === "heading" || next.type === "heading") {
+    return BLOCK_TITLE_CLEARANCE;
+  }
+  return MIN_HOLE_GAP;
+}
+
+// Pack coins within a denomination block into horizontal rows maximizing holes per row
+function packBlockIntoRows(
+  items: { coin: CatalogCoin; diameter: number; title: string }[]
+): PackedRow[] {
+  const rows: PackedRow[] = [];
+  let idx = 0;
+
+  while (idx < items.length) {
+    const current: typeof items = [];
+    let sumDiameters = 0;
+
+    while (idx < items.length) {
+      const candidate = items[idx];
+      const nextCount = current.length + 1;
+      const nextWidth = sumDiameters + candidate.diameter + (nextCount - 1) * MIN_HOLE_GAP;
+
+      if (current.length > 0 && nextWidth > USABLE_W) {
+        break;
+      }
+
+      current.push(candidate);
+      sumDiameters += candidate.diameter;
+      idx++;
+    }
+
+    const maxDiameter = Math.max(...current.map((c) => c.diameter));
+    rows.push({ coins: current, maxDiameter });
+  }
+
+  return rows;
+}
+
+// Finalize a page's vertical & horizontal coordinates maximizing equal edge-to-edge gaps
+function finalizeAlbumPage(elements: PageElement[], pageNumber: number): AlbumPageData {
+  const headings: AlbumBlockHeading[] = [];
+  const slots: AlbumCoinSlot[] = [];
+
+  if (elements.length === 0) {
+    return { pageNumber, headings, slots };
+  }
+
+  const gapCount = elements.length - 1;
+  const sumHeights = elements.reduce((acc, el) => acc + el.height, 0);
+  const gaps: number[] = [];
+
+  if (gapCount > 0) {
+    const equalGap = (USABLE_H - sumHeights) / gapCount;
+
+    if (equalGap >= BLOCK_TITLE_CLEARANCE) {
+      // All gaps (row-to-row and heading-to-row) can be identically equal
+      for (let i = 0; i < gapCount; i++) {
+        gaps.push(equalGap);
+      }
+    } else {
+      // Tight page with heading(s): lock heading gaps at 10mm and distribute remainder equally across row gaps
+      let lockedSum = 0;
+      let rowGapCount = 0;
+      const isHeadingGap: boolean[] = [];
+
+      for (let i = 0; i < gapCount; i++) {
+        const minG = getMinGapBetween(elements[i], elements[i + 1]);
+        if (minG === BLOCK_TITLE_CLEARANCE) {
+          isHeadingGap.push(true);
+          lockedSum += BLOCK_TITLE_CLEARANCE;
+        } else {
+          isHeadingGap.push(false);
+          rowGapCount++;
+        }
+      }
+
+      const rowGap =
+        rowGapCount > 0
+          ? Math.max(MIN_HOLE_GAP, (USABLE_H - sumHeights - lockedSum) / rowGapCount)
+          : MIN_HOLE_GAP;
+
+      for (let i = 0; i < gapCount; i++) {
+        gaps.push(isHeadingGap[i] ? BLOCK_TITLE_CLEARANCE : rowGap);
+      }
+    }
+  }
+
+  let cursorY = EDGE_MARGIN;
+
+  elements.forEach((el, elIdx) => {
+    if (el.type === "heading") {
+      headings.push({ text: el.text, y: cursorY });
+    } else {
+      const row = el.row;
+      const centerY = cursorY + row.maxDiameter / 2;
+      const count = row.coins.length;
+
+      if (count === 1) {
+        const item = row.coins[0];
+        slots.push({
+          coinId: item.coin.id,
+          cx: PAGE_W / 2,
+          cy: centerY,
+          diameter: item.diameter,
+          title: item.title,
+        });
+      } else {
+        const sumDiameters = row.coins.reduce((acc, c) => acc + c.diameter, 0);
+        const gapX = (USABLE_W - sumDiameters) / (count - 1);
+        let cursorX = EDGE_MARGIN;
+
+        row.coins.forEach((item) => {
+          const cx = cursorX + item.diameter / 2;
+          slots.push({
+            coinId: item.coin.id,
+            cx,
+            cy: centerY,
+            diameter: item.diameter,
+            title: item.title,
+          });
+          cursorX += item.diameter + gapX;
+        });
+      }
+    }
+
+    cursorY += el.height + (elIdx < gaps.length ? gaps[elIdx] : 0);
+  });
+
+  return { pageNumber, headings, slots };
+}
+
+// Compute the full set of album pages from the universal catalog
+function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
+  const pages: AlbumPageData[] = [];
+  let currentElements: PageElement[] = [];
+  let currentUsedH = 0;
+
+  const flushPage = () => {
+    if (currentElements.length > 0) {
+      pages.push(finalizeAlbumPage(currentElements, pages.length + 1));
+      currentElements = [];
+      currentUsedH = 0;
+    }
+  };
+
+  for (const denom of ALLOWED_DENOMINATIONS) {
+    const coinsInDenom = catalogCoins
+      .filter((c) => Math.abs(Number(c.denomination) - denom) < 1e-6)
+      .sort((a, b) => {
+        if (a.year !== b.year) return a.year - b.year;
+        return a.id - b.id;
+      });
+
+    if (coinsInDenom.length === 0) continue;
+
+    // Assign individual coin titles (trim first 2 words if consecutive coins share a year)
+    const preparedCoins = coinsInDenom.map((coin, idx) => {
+      const sameAsPrev = idx > 0 && coinsInDenom[idx - 1].year === coin.year;
+      const sameAsNext = idx < coinsInDenom.length - 1 && coinsInDenom[idx + 1].year === coin.year;
+
+      let title = String(coin.year);
+      if (sameAsPrev || sameAsNext) {
+        const words = (coin.name || "").trim().split(/\s+/);
+        title = words.length > 2 ? words.slice(2).join(" ") : coin.name || String(coin.year);
+      }
+
+      return {
+        coin,
+        diameter: parseCoinDiameter(coin.dimensions),
+        title,
+      };
+    });
+
+    const rows = packBlockIntoRows(preparedCoins);
+    const headingEl: PageElement = {
+      type: "heading",
+      text: getDenominationTitle(denom),
+      height: BLOCK_TITLE_HEIGHT,
+    };
+
+    // Check if this block can start on the current page (needs title + 2 rows, or 1 if block only has 1 row)
+    if (currentElements.length > 0) {
+      const requiredRows = Math.min(2, rows.length);
+      let neededH =
+        BLOCK_TITLE_CLEARANCE + // gap from previous row to new heading
+        BLOCK_TITLE_HEIGHT +    // heading height
+        BLOCK_TITLE_CLEARANCE + // gap from heading to row 0
+        rows[0].maxDiameter;
+
+      if (requiredRows === 2) {
+        neededH += MIN_HOLE_GAP + rows[1].maxDiameter;
+      }
+
+      if (currentUsedH + neededH > USABLE_H) {
+        flushPage();
+      }
+    }
+
+    // Place heading on the active page
+    if (currentElements.length > 0) {
+      currentUsedH += BLOCK_TITLE_CLEARANCE;
+    }
+    currentElements.push(headingEl);
+    currentUsedH += BLOCK_TITLE_HEIGHT;
+
+    // Place each row sequentially, starting a new page when full
+    for (const row of rows) {
+      const rowEl: PageElement = { type: "row", row, height: row.maxDiameter };
+      const gapBefore =
+        currentElements.length > 0
+          ? getMinGapBetween(currentElements[currentElements.length - 1], rowEl)
+          : 0;
+
+      if (currentElements.length > 0 && currentUsedH + gapBefore + rowEl.height > USABLE_H) {
+        flushPage();
+      }
+
+      if (currentElements.length > 0) {
+        currentUsedH += getMinGapBetween(currentElements[currentElements.length - 1], rowEl);
+      }
+      currentElements.push(rowEl);
+      currentUsedH += rowEl.height;
+    }
+  }
+
+  flushPage();
+  return pages;
+}
+
+// Single Album Page renderer (exact 183x250mm SVG proportions)
+function AlbumPageView({
+  kind,
+  page,
+  side,
+  ownedMap,
+}: {
+  kind: "cover" | "blank" | "coins";
+  page?: AlbumPageData;
+  side?: "front" | "back";
+  ownedMap: Map<number, { image1: string; image2: string }>;
+}) {
+  return (
+    <div className="relative w-full aspect-[183/250] rounded-sm overflow-hidden shadow-lg border border-stone-400 bg-stone-200 select-none">
+      <svg
+        viewBox={`0 0 ${PAGE_W} ${PAGE_H}`}
+        className="w-full h-full block"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        {/* Background texture */}
+        <image
+          href={ALBUM_BG_URL}
+          x="0"
+          y="0"
+          width={PAGE_W}
+          height={PAGE_H}
+          preserveAspectRatio="none"
+        />
+
+        {/* Cover page (Page 0) */}
+        {kind === "cover" && (
+          <text
+            x={PAGE_W / 2}
+            y={PAGE_H / 2}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fontSize="10"
+            fontWeight="700"
+            fill="#1f2937"
+            stroke="rgba(255,255,255,0.65)"
+            strokeWidth="0.6"
+            paintOrder="stroke"
+          >
+            Greek Coin Date Set
+          </text>
+        )}
+
+        {/* Coin page (Front or Back) */}
+        {kind === "coins" && page && (
+          <>
+            <defs>
+              {page.slots.map((slot) => {
+                const x = side === "back" ? PAGE_W - slot.cx : slot.cx;
+                const r = slot.diameter / 2;
+                return (
+                  <clipPath key={`clip-${side}-${slot.coinId}`} id={`clip-${side}-${page.pageNumber}-${slot.coinId}`}>
+                    <circle cx={x} cy={slot.cy} r={r} />
+                  </clipPath>
+                );
+              })}
+            </defs>
+
+            {/* Denomination block titles (5mm height) */}
+            {page.headings.map((h, i) => (
+              <text
+                key={`heading-${i}`}
+                x={PAGE_W / 2}
+                y={h.y}
+                textAnchor="middle"
+                dominantBaseline="hanging"
+                fontSize={BLOCK_TITLE_HEIGHT}
+                fontWeight="700"
+                fill="#111827"
+                stroke="rgba(255,255,255,0.6)"
+                strokeWidth="0.4"
+                paintOrder="stroke"
+              >
+                {h.text}
+              </text>
+            ))}
+
+            {/* Coin holes & individual titles */}
+            {page.slots.map((slot) => {
+              const x = side === "back" ? PAGE_W - slot.cx : slot.cx;
+              const r = slot.diameter / 2;
+              const owned = ownedMap.get(slot.coinId);
+              const photoUrl = owned
+                ? (side === "back" ? owned.image2 : owned.image1).trim()
+                : "";
+
+              return (
+                <g key={`slot-${side}-${slot.coinId}`}>
+                  {!owned ? (
+                    // Missing coin: black circle
+                    <circle cx={x} cy={slot.cy} r={r} fill="#000000" />
+                  ) : !photoUrl ? (
+                    // Owned coin without link: magenta circle
+                    <circle cx={x} cy={slot.cy} r={r} fill="#ff00ff" />
+                  ) : (
+                    // Owned coin with photo link scaled to exact diameter
+                    <>
+                      <circle cx={x} cy={slot.cy} r={r} fill="#1f2937" />
+                      <image
+                        href={photoUrl}
+                        x={x - r}
+                        y={slot.cy - r}
+                        width={slot.diameter}
+                        height={slot.diameter}
+                        preserveAspectRatio="xMidYMid slice"
+                        clipPath={`url(#clip-${side}-${page.pageNumber}-${slot.coinId})`}
+                      />
+                      <circle
+                        cx={x}
+                        cy={slot.cy}
+                        r={r}
+                        fill="none"
+                        stroke="rgba(0,0,0,0.35)"
+                        strokeWidth="0.3"
+                      />
+                    </>
+                  )}
+
+                  {/* Individual coin title: 4mm below hole, 2mm font height */}
+                  <text
+                    x={x}
+                    y={slot.cy + r + TITLE_OFFSET_BELOW_HOLE}
+                    textAnchor="middle"
+                    dominantBaseline="hanging"
+                    fontSize={COIN_TITLE_HEIGHT}
+                    fontWeight="600"
+                    fill="#111827"
+                    stroke="rgba(255,255,255,0.7)"
+                    strokeWidth="0.25"
+                    paintOrder="stroke"
+                  >
+                    {slot.title}
+                  </text>
+                </g>
+              );
+            })}
+          </>
+        )}
+      </svg>
+    </div>
+  );
+}
+
 // Inner component that handles user interaction and uses search params safely
 function MyCoinsContent() {
   const router = useRouter();
@@ -80,14 +536,16 @@ function MyCoinsContent() {
 
   const [loading, setLoading] = useState(true);
   const [userCoins, setUserCoins] = useState<any[]>([]);
+  const [catalogCoins, setCatalogCoins] = useState<CatalogCoin[]>([]);
   const [binderOwnerName, setBinderOwnerName] = useState("");
   const [isReadOnly, setIsReadOnly] = useState(false);
 
-  // View mode & pagination state
+  // View mode, List pagination, and Album spread state
   const [viewMode, setViewMode] = useState<"list" | "album">("list");
   const [itemsPerPage, setItemsPerPage] = useState(15);
   const [startPage, setStartPage] = useState(1);
   const [endPage, setEndPage] = useState(1);
+  const [spreadIndex, setSpreadIndex] = useState(0);
 
   // Track save status per card
   const [saveStatus, setSaveStatus] = useState<{ [userCoinId: number]: "Idle" | "Saving..." | "Saved!" }>({});
@@ -99,6 +557,32 @@ function MyCoinsContent() {
 
   // Refs to store timeouts for debounced auto-saving on each specific input field
   const timeoutRefs = useRef<{ [key: string]: NodeJS.Timeout }>({});
+
+  async function fetchAllCatalogCoins(): Promise<CatalogCoin[]> {
+    const allCoins: CatalogCoin[] = [];
+    const chunkSize = 1000;
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from("coins")
+        .select("id, name, year, denomination, dimensions")
+        .range(from, from + chunkSize - 1);
+
+      if (error) {
+        console.error("Error fetching catalog coins:", error);
+        break;
+      }
+
+      if (!data || data.length === 0) break;
+
+      allCoins.push(...(data as CatalogCoin[]));
+      if (data.length < chunkSize) break;
+      from += chunkSize;
+    }
+
+    return allCoins;
+  }
 
   async function fetchMyCollection() {
     const { data: { user } } = await supabase.auth.getUser();
@@ -112,42 +596,44 @@ function MyCoinsContent() {
     const readOnlyMode = activeUserId !== user.id;
     setIsReadOnly(readOnlyMode);
 
-    // Fetch the target profile's display name
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("display_name")
-      .eq("id", activeUserId)
-      .single();
-
-    setBinderOwnerName(profile?.display_name || "Collector");
-
-    // Included 'rarity' in the query so score deduction can be calculated
-    const { data, error } = await supabase
-      .from("user_coins")
-      .select(`
-        id,
-        condition,
-        damage,
-        image1,
-        image2,
-        notes,
-        coins (
+    // Fetch profile, user's coins, and full universal catalog in parallel
+    const [profileRes, userCoinsRes, catalogData] = await Promise.all([
+      supabase
+        .from("profiles")
+        .select("display_name")
+        .eq("id", activeUserId)
+        .single(),
+      supabase
+        .from("user_coins")
+        .select(`
           id,
-          name,
-          year,
-          denomination,
-          metal,
-          obverse_url,
-          reverse_url,
-          rarity
-        )
-      `)
-      .eq("user_id", activeUserId);
+          condition,
+          damage,
+          image1,
+          image2,
+          notes,
+          coins (
+            id,
+            name,
+            year,
+            denomination,
+            metal,
+            obverse_url,
+            reverse_url,
+            rarity
+          )
+        `)
+        .eq("user_id", activeUserId),
+      fetchAllCatalogCoins(),
+    ]);
 
-    if (error) {
-      console.error("Error fetching user coins:", error);
-    } else if (data) {
-      const normalizedData = data.map((item: any) => ({
+    setBinderOwnerName(profileRes.data?.display_name || "Collector");
+    setCatalogCoins(catalogData);
+
+    if (userCoinsRes.error) {
+      console.error("Error fetching user coins:", userCoinsRes.error);
+    } else if (userCoinsRes.data) {
+      const normalizedData = userCoinsRes.data.map((item: any) => ({
         ...item,
         coins: Array.isArray(item.coins) ? item.coins[0] : item.coins,
       }));
@@ -279,6 +765,7 @@ function MyCoinsContent() {
   useEffect(() => {
     setStartPage(1);
     setEndPage(1);
+    setSpreadIndex(0);
     fetchMyCollection();
   }, [router, targetUserId]);
 
@@ -289,7 +776,25 @@ function MyCoinsContent() {
     if (endPage > maxPages) setEndPage(maxPages);
   }, [userCoins.length, itemsPerPage, startPage, endPage]);
 
-  // Pagination calculations
+  // Build album pages once from the universal catalog
+  const albumPages = useMemo(() => buildAlbumPages(catalogCoins), [catalogCoins]);
+
+  // Map coin.id -> user's live image1/image2 values
+  const ownedCoinMap = useMemo(() => {
+    const map = new Map<number, { image1: string; image2: string }>();
+    userCoins.forEach((uc) => {
+      if (uc.coins?.id != null) {
+        const live = editStates[uc.id];
+        map.set(uc.coins.id, {
+          image1: live?.image1 ?? uc.image1 ?? "",
+          image2: live?.image2 ?? uc.image2 ?? "",
+        });
+      }
+    });
+    return map;
+  }, [userCoins, editStates]);
+
+  // List View pagination calculations
   const totalPages = Math.ceil(userCoins.length / itemsPerPage);
   const startIndex = (startPage - 1) * itemsPerPage;
   const endIndex = endPage * itemsPerPage;
@@ -352,6 +857,11 @@ function MyCoinsContent() {
       </div>
     );
   };
+
+  // Album spread bounds: 0 (Page 0 + 1f) through albumPages.length (Nb + blank end page)
+  const maxSpreadIndex = albumPages.length;
+  const hasPrevSpread = spreadIndex > 0;
+  const hasNextSpread = spreadIndex < maxSpreadIndex;
 
   if (loading) {
     return (
@@ -417,8 +927,63 @@ function MyCoinsContent() {
           </button>
         </div>
 
-        {/* Blank canvas in Album View; full paginated binder in List View */}
-        {viewMode === "list" && (
+        {/* ALBUM VIEW */}
+        {viewMode === "album" ? (
+          <div className="w-full">
+            {/* Two-page spread */}
+            <div className="grid grid-cols-2 gap-1 md:gap-2 items-start">
+              {/* Left page: Page 0 (cover) on spread 0, otherwise Back of page `spreadIndex` */}
+              {spreadIndex === 0 ? (
+                <AlbumPageView kind="cover" ownedMap={ownedCoinMap} />
+              ) : (
+                <AlbumPageView
+                  kind="coins"
+                  page={albumPages[spreadIndex - 1]}
+                  side="back"
+                  ownedMap={ownedCoinMap}
+                />
+              )}
+
+              {/* Right page: Front of page `spreadIndex + 1`, or blank last page */}
+              {spreadIndex < albumPages.length ? (
+                <AlbumPageView
+                  kind="coins"
+                  page={albumPages[spreadIndex]}
+                  side="front"
+                  ownedMap={ownedCoinMap}
+                />
+              ) : (
+                <AlbumPageView kind="blank" ownedMap={ownedCoinMap} />
+              )}
+            </div>
+
+            {/* Album navigation: Previous on far left, Next on far right */}
+            <div className="flex justify-between items-center mt-6">
+              <div>
+                {hasPrevSpread && (
+                  <button
+                    onClick={() => setSpreadIndex((prev) => Math.max(0, prev - 1))}
+                    className="px-5 py-2 rounded-md bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 font-semibold shadow-sm transition"
+                  >
+                    ← Previous Page
+                  </button>
+                )}
+              </div>
+
+              <div>
+                {hasNextSpread && (
+                  <button
+                    onClick={() => setSpreadIndex((prev) => Math.min(maxSpreadIndex, prev + 1))}
+                    className="px-5 py-2 rounded-md bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 font-semibold shadow-sm transition"
+                  >
+                    Next Page →
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* LIST VIEW */
           <>
             {userCoins.length === 0 ? (
               <div className="bg-white p-8 rounded shadow text-center text-gray-500">
