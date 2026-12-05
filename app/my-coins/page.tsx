@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useRef, useMemo, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { checkAchievements } from "../../lib/checkAchievements";
 
 const PAGE_SIZE_OPTIONS = [1, 3, 9, 15, 30, 60, 120, 240, 360, 480];
 const MAX_VISIBLE_PAGES = 21;
@@ -890,7 +891,7 @@ function MyCoinsContent() {
     triggerAutoSave(userCoinId, field, value);
   };
 
-  async function removeCoin(userCoinId: number) {
+async function removeCoin(userCoinId: number) {
     if (isReadOnly) return;
 
     const confirmDelete = confirm("Are you sure you want to remove this coin from your collection?");
@@ -921,6 +922,8 @@ function MyCoinsContent() {
     if (scoreError) {
       console.error("Failed to deduct score:", scoreError);
     }
+
+    await checkAchievements(user.id);
 
     alert("Coin successfully removed.");
     setUserCoins((prev) => prev.filter((item) => item.id !== userCoinId));
