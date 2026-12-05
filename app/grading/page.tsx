@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 
 const MIN_ACCEPTED_WEIGHT = 5;
+const MIN_ELO_FOR_UNSCORED = 100;
 
 const NUMERIC_GRADES = [
   1, 2, 3, 4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 53, 55, 58, 60,
@@ -197,8 +198,59 @@ export default function GradingPage() {
     setAltered(false);
   }
 
+  async function fetchRandomPhoto(eloOverride?: number) {
+    setLoading(true);
+    setShowModal(false);
+    setSubmissionResult(null);
+    resetForm();
+
+    const activeElo = eloOverride ?? userGraderWeight;
+    const requireSufficientWeight = activeElo < MIN_ELO_FOR_UNSCORED;
+
+    let countQuery = supabase
+      .from("coin_photos")
+      .select("*", { count: "exact", head: true });
+
+    if (requireSufficientWeight) {
+      countQuery = countQuery.gte("total_grader_weight", MIN_ACCEPTED_WEIGHT);
+    }
+
+    const { count, error: countError } = await countQuery;
+
+    if (countError || count === null || count === 0) {
+      console.error("No eligible coin photos found or query failed:", countError);
+      setCurrentPhoto(null);
+      setLoading(false);
+      return;
+    }
+
+    const randomIndex = Math.floor(Math.random() * count);
+
+    let photoQuery = supabase.from("coin_photos").select("*");
+
+    if (requireSufficientWeight) {
+      photoQuery = photoQuery.gte("total_grader_weight", MIN_ACCEPTED_WEIGHT);
+    }
+
+    const { data, error } = await photoQuery
+      .range(randomIndex, randomIndex)
+      .single();
+
+    if (error) {
+      console.error("Error fetching random coin photo:", error);
+      setCurrentPhoto(null);
+    } else {
+      setCurrentPhoto(data as CoinPhoto);
+    }
+
+    setLoading(false);
+  }
+
+  // Load user ELO first, then fetch an eligible coin photo
   useEffect(() => {
-    async function fetchUserProfile() {
+    async function initGradingSession() {
+      let loadedElo = 100;
+
       const {
         data: { user },
       } = await supabase.auth.getUser();
@@ -215,49 +267,15 @@ export default function GradingPage() {
           profile?.grader_weight !== undefined &&
           profile?.grader_weight !== null
         ) {
-          setUserGraderWeight(profile.grader_weight);
+          loadedElo = profile.grader_weight;
+          setUserGraderWeight(loadedElo);
         }
       }
-    }
-    fetchUserProfile();
-  }, []);
 
-  async function fetchRandomPhoto() {
-    setLoading(true);
-    setShowModal(false);
-    setSubmissionResult(null);
-    resetForm();
-
-    const { count, error: countError } = await supabase
-      .from("coin_photos")
-      .select("*", { count: "exact", head: true });
-
-    if (countError || count === null || count === 0) {
-      console.error("No coin photos found or query failed:", countError);
-      setCurrentPhoto(null);
-      setLoading(false);
-      return;
+      await fetchRandomPhoto(loadedElo);
     }
 
-    const randomIndex = Math.floor(Math.random() * count);
-
-    const { data, error } = await supabase
-      .from("coin_photos")
-      .select("*")
-      .range(randomIndex, randomIndex)
-      .single();
-
-    if (error) {
-      console.error("Error fetching random coin photo:", error);
-    } else {
-      setCurrentPhoto(data as CoinPhoto);
-    }
-
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    fetchRandomPhoto();
+    initGradingSession();
   }, []);
 
   function getPopularSpecs(photo: CoinPhoto) {
@@ -657,7 +675,7 @@ export default function GradingPage() {
           </div>
           <div className="flex gap-4 items-center">
             <button
-              onClick={fetchRandomPhoto}
+              onClick={() => fetchRandomPhoto()}
               disabled={loading || submitting}
               className="bg-blue-600 text-white font-semibold px-4 py-2 rounded hover:bg-blue-700 transition disabled:opacity-50"
             >
@@ -685,7 +703,9 @@ export default function GradingPage() {
               </div>
             ) : !currentPhoto ? (
               <div className="text-center py-12 text-gray-500 bg-gray-50 rounded border">
-                No coin photos found in the catalog.
+                {userGraderWeight < MIN_ELO_FOR_UNSCORED
+                  ? "No scored coin photos with sufficient grader weight are currently available."
+                  : "No coin photos found in the catalog."}
               </div>
             ) : !currentPhoto.reverse_url ? (
               /* Single Full Width Obverse Image Slot (2:1 Aspect Ratio) */
@@ -1051,7 +1071,7 @@ export default function GradingPage() {
             )}
 
             <button
-              onClick={fetchRandomPhoto}
+              onClick={() => fetchRandomPhoto()}
               className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition shadow"
             >
               Next Coin →
