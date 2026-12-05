@@ -4,7 +4,18 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
-import { checkAchievements } from "../lib/checkAchievements";
+import {
+  checkAchievements,
+  fetchUserOwnedCoins,
+  getCatalogTotals,
+} from "../lib/checkAchievements";
+import { Coin } from "../lib/achievements";
+import {
+  CoinAddedBanner,
+  computeAchievementChanges,
+  getRarityLabel,
+  useCoinAddedBanner,
+} from "../components/CoinAddedBanner";
 
 // Define the historical era ranges
 const ERA_RANGES = [
@@ -139,18 +150,21 @@ export default function Home() {
   const [isGuest, setIsGuest] = useState(false);
   const [userDisplayName, setUserDisplayName] = useState("");
   const [userScore, setUserScore] = useState(0);
-  const [userPerms, setUserPerms] = useState(20); // 1-1000 Permissions level
+  const [userPerms, setUserPerms] = useState(20);
   const [loading, setLoading] = useState(true);
+
+  // Banner hook
+  const { stage: bannerStage, startBanner, cancelBanner } = useCoinAddedBanner();
 
   // Collector Cards View toggle (off by default)
   const [collectorCardsView, setCollectorCardsView] = useState(false);
 
-  // Era filter state. Default is "All" to show everything initially
+  // Era filter state
   const [selectedRange, setSelectedRange] = useState<string>("All");
   const [page, setPage] = useState(1);
   const coinsPerPage = 42;
 
-  // Per-coin form state keyed by coin.id (fixes shared condition/damage bug)
+  // Per-coin form state keyed by coin.id
   const [coinForms, setCoinForms] = useState<Record<number, CoinFormState>>({});
 
   const getCoinForm = (coinId: number): CoinFormState =>
@@ -167,17 +181,16 @@ export default function Home() {
   };
 
   function getScoreFromRarity(rarity: number) {
-    if (rarity >= 70) return 100000; // Unique
-    if (rarity >= 60) return 5000;   // Mythic
-    if (rarity >= 50) return 500;    // Legendary
-    if (rarity >= 40) return 100;    // Epic
-    if (rarity >= 30) return 30;     // Rare
-    if (rarity >= 20) return 10;     // Uncommon
-    if (rarity >= 10) return 3;      // Common
-    return 1;                        // Basic
+    if (rarity >= 70) return 100000;
+    if (rarity >= 60) return 5000;
+    if (rarity >= 50) return 500;
+    if (rarity >= 40) return 100;
+    if (rarity >= 30) return 30;
+    if (rarity >= 20) return 10;
+    if (rarity >= 10) return 3;
+    return 1;
   }
 
-  // Filter raw coins locally based on selected year range
   const filteredCoins = coins.filter((coin) => {
     if (selectedRange === "All") return true;
     const targetRange = ERA_RANGES.find((r) => r.label === selectedRange);
@@ -185,17 +198,15 @@ export default function Home() {
     return coin.year >= targetRange.min && coin.year <= targetRange.max;
   });
 
-  // Calculate pages and displayed item slices based on the filtered dataset
   const totalPages = Math.ceil(filteredCoins.length / coinsPerPage);
   const displayedCoins = filteredCoins.slice(
     (page - 1) * coinsPerPage,
     page * coinsPerPage
   );
 
-  // Helper handler when switching filters
   function handleRangeSelect(rangeLabel: string) {
     setSelectedRange(rangeLabel);
-    setPage(1); // Always reset back to page 1 on filter changes
+    setPage(1);
   }
 
   async function logout() {
@@ -221,11 +232,14 @@ export default function Home() {
     }
   }
 
-  async function addToCollection(coinId: number, rarity: number) {
+  async function addToCollection(coin: any) {
     if (isGuest) {
       router.push("/login");
       return;
     }
+
+    // Immediately cancel any currently playing banner sequence
+    cancelBanner();
 
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -234,18 +248,24 @@ export default function Home() {
       return;
     }
 
-    const form = getCoinForm(coinId);
+    const form = getCoinForm(coin.id);
     const damage = form.detailsGrade
       ? Number(`${form.damaged}${form.bent}${form.cleaned}${form.environmental}${form.holed}`)
       : 0;
-    const scoreToAdd = getScoreFromRarity(rarity);
+    const scoreToAdd = getScoreFromRarity(coin.rarity);
+
+    // Snapshot inventory and catalog totals BEFORE inserting to diff achievement changes
+    const [beforeCoins, catalogTotals] = await Promise.all([
+      fetchUserOwnedCoins(user.id),
+      getCatalogTotals(),
+    ]);
 
     const { error } = await supabase
       .from("user_coins")
       .insert([
         {
           user_id: user.id,
-          coin_id: coinId,
+          coin_id: coin.id,
           condition: form.condition,
           damage: damage,
         },
@@ -256,13 +276,10 @@ export default function Home() {
       return;
     }
 
-    const { error: scoreError } = await supabase.rpc(
-      "increment_score",
-      {
-        user_id_input: user.id,
-        amount: scoreToAdd,
-      }
-    );
+    const { error: scoreError } = await supabase.rpc("increment_score", {
+      user_id_input: user.id,
+      amount: scoreToAdd,
+    });
 
     if (scoreError) {
       console.log(scoreError);
@@ -277,7 +294,35 @@ export default function Home() {
       .single();
 
     setUserScore(updatedProfile?.score || 0);
-    alert("Coin added + score updated!");
+
+    // Compute completed & progressed achievements and start the banner sequence
+    let completed: ReturnType<typeof computeAchievementChanges>["completed"] = [];
+    let progressed: ReturnType<typeof computeAchievementChanges>["progressed"] = [];
+
+    if (beforeCoins && catalogTotals) {
+      const addedCoin: Coin = {
+        id: coin.id,
+        year: Number(coin.year),
+        rarity: Number(coin.rarity),
+        metal: coin.metal || "",
+        condition: form.condition,
+      };
+      const diff = computeAchievementChanges(
+        beforeCoins,
+        [...beforeCoins, addedCoin],
+        catalogTotals
+      );
+      completed = diff.completed;
+      progressed = diff.progressed;
+    }
+
+    startBanner({
+      rarityLabel: getRarityLabel(coin.rarity),
+      coinName: coin.name,
+      username: userDisplayName || "Collector",
+      completed,
+      progressed,
+    });
   }
 
   useEffect(() => {
@@ -309,14 +354,13 @@ export default function Home() {
 
       setUserDisplayName(profile?.display_name || "");
       setUserScore(profile?.score || 0);
-      setUserPerms(profile?.perms || 20);
+      setUserPerms(profile?.perms ?? 20);
       setLoading(false);
     }
 
     checkUserAndRedirect();
   }, [router]);
 
-  // Redirect guests to /login for any protected route
   const handleProtectedNav = (e: React.MouseEvent) => {
     if (isGuest) {
       e.preventDefault();
@@ -332,7 +376,6 @@ export default function Home() {
     );
   }
 
-  // Reusable component UI for rendering category links
   const CategoryFilters = () => (
     <div className="flex flex-wrap gap-2 mb-6 p-4 bg-white rounded shadow border">
       <span className="font-bold text-gray-700 self-center mr-2">Filter Eras:</span>
@@ -368,6 +411,9 @@ export default function Home() {
 
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
+      {/* Coin Added + Achievements Animated Banner */}
+      <CoinAddedBanner stage={bannerStage} />
+
       <div className="flex justify-between items-start mb-6">
         <div>
           <h1 className="text-4xl font-bold mb-2">Greek Coin Collection</h1>
@@ -571,21 +617,7 @@ export default function Home() {
                         : "text-gray-600 font-bold ml-2"
                     }
                   >
-                    {coin.rarity >= 70
-                      ? "Unique"
-                      : coin.rarity >= 60
-                      ? "Mythic"
-                      : coin.rarity >= 50
-                      ? "Legendary"
-                      : coin.rarity >= 40
-                      ? "Epic"
-                      : coin.rarity >= 30
-                      ? "Rare"
-                      : coin.rarity >= 20
-                      ? "Uncommon"
-                      : coin.rarity >= 10
-                      ? "Common"
-                      : "Basic"}
+                    {getRarityLabel(coin.rarity)}
                   </span>
                 </p>
 
@@ -713,7 +745,7 @@ export default function Home() {
 
                 <button
                   className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 mt-4 rounded w-full font-semibold transition shadow-sm"
-                  onClick={() => addToCollection(coin.id, coin.rarity)}
+                  onClick={() => addToCollection(coin)}
                 >
                   I Own This
                 </button>

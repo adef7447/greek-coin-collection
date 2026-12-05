@@ -3,7 +3,18 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { checkAchievements } from "@/lib/checkAchievements";
+import {
+  checkAchievements,
+  fetchUserOwnedCoins,
+  getCatalogTotals,
+} from "@/lib/checkAchievements";
+import { Coin } from "@/lib/achievements";
+import {
+  CoinAddedBanner,
+  computeAchievementChanges,
+  getRarityLabel,
+  useCoinAddedBanner,
+} from "@/components/CoinAddedBanner";
 
 interface CatalogCoin {
   id: number;
@@ -22,14 +33,14 @@ interface CatalogCoin {
 
 export default function Recommendations() {
   function getScoreFromRarity(rarity: number) {
-    if (rarity >= 70) return 100000; // Unique
-    if (rarity >= 60) return 5000;   // Mythic
-    if (rarity >= 50) return 500;    // Legendary
-    if (rarity >= 40) return 100;    // Epic
-    if (rarity >= 30) return 30;     // Rare
-    if (rarity >= 20) return 10;     // Uncommon
-    if (rarity >= 10) return 3;      // Common
-    return 1;                        // Basic
+    if (rarity >= 70) return 100000;
+    if (rarity >= 60) return 5000;
+    if (rarity >= 50) return 500;
+    if (rarity >= 40) return 100;
+    if (rarity >= 30) return 30;
+    if (rarity >= 20) return 10;
+    if (rarity >= 10) return 3;
+    return 1;
   }
 
   const [userDisplayName, setUserDisplayName] = useState("");
@@ -37,6 +48,9 @@ export default function Recommendations() {
   const [coins, setCoins] = useState<CatalogCoin[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
+
+  // Banner hook
+  const { stage: bannerStage, startBanner, cancelBanner } = useCoinAddedBanner();
 
   // States handling conditions and coin defaults per card structure
   const [condition, setCondition] = useState<Record<number, number>>({});
@@ -47,9 +61,8 @@ export default function Recommendations() {
   const [holed, setHoled] = useState<Record<number, number>>({});
 
   const coinsPerPage = 42;
-  const totalPages = 11; // Explicit hard limit cap requested
+  const totalPages = 11;
 
-  // Fetch only unowned recommendations matching your custom sorting algorithm specifications
   async function getRecommendations() {
     setLoading(true);
     try {
@@ -59,7 +72,6 @@ export default function Recommendations() {
         return;
       }
 
-      // 1. Find all coins currently owned by the authenticated collector
       const { data: ownedData } = await supabase
         .from("user_coins")
         .select("coin_id")
@@ -67,7 +79,6 @@ export default function Recommendations() {
 
       const ownedIds = ownedData ? ownedData.map((c) => c.coin_id) : [];
 
-      // 2. Query available items sorting exactly by: rarity ASC -> year DESC -> denomination ASC -> coin_id ASC
       let query = supabase.from("coins").select("*");
 
       if (ownedIds.length > 0) {
@@ -90,38 +101,53 @@ export default function Recommendations() {
     }
   }
 
-  // Handle local card select option arrays efficiently
-  const getCardValue = (stateMap: Record<number, number>, coinId: number, fallback: number) => {
+  const getCardValue = (
+    stateMap: Record<number, number>,
+    coinId: number,
+    fallback: number
+  ) => {
     return stateMap[coinId] !== undefined ? stateMap[coinId] : fallback;
   };
 
-  const setCardValue = (setter: React.Dispatch<React.SetStateAction<Record<number, number>>>, coinId: number, val: number) => {
-    setter(prev => ({ ...prev, [coinId]: val }));
+  const setCardValue = (
+    setter: React.Dispatch<React.SetStateAction<Record<number, number>>>,
+    coinId: number,
+    val: number
+  ) => {
+    setter((prev) => ({ ...prev, [coinId]: val }));
   };
 
-  async function addToCollection(coinId: number, rarity: number) {
+  async function addToCollection(coin: CatalogCoin) {
+    // Immediately cancel any currently playing banner sequence
+    cancelBanner();
+
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) {
       alert("Login first");
       return;
     }
 
-    // Capture precise values local to the unique database instance card being saved
-    const cCondition = getCardValue(condition, coinId, 7);
-    const cDamaged = getCardValue(damaged, coinId, 0);
-    const cBent = getCardValue(bent, coinId, 0);
-    const cCleaned = getCardValue(cleaned, coinId, 0);
-    const cEnv = getCardValue(environmental, coinId, 0);
-    const cHoled = getCardValue(holed, coinId, 0);
+    const cCondition = getCardValue(condition, coin.coin_id, 7);
+    const cDamaged = getCardValue(damaged, coin.coin_id, 0);
+    const cBent = getCardValue(bent, coin.coin_id, 0);
+    const cCleaned = getCardValue(cleaned, coin.coin_id, 0);
+    const cEnv = getCardValue(environmental, coin.coin_id, 0);
+    const cHoled = getCardValue(holed, coin.coin_id, 0);
 
     const damage = Number(`${cDamaged}${cBent}${cCleaned}${cEnv}${cHoled}`);
-    const scoreToAdd = getScoreFromRarity(rarity);
+    const scoreToAdd = getScoreFromRarity(coin.rarity);
+
+    // Snapshot inventory and catalog totals BEFORE inserting
+    const [beforeCoins, catalogTotals] = await Promise.all([
+      fetchUserOwnedCoins(user.id),
+      getCatalogTotals(),
+    ]);
 
     // 1. Insert into inventory tracking list
     const { error } = await supabase.from("user_coins").insert([
       {
         user_id: user.id,
-        coin_id: coinId,
+        coin_id: coin.coin_id,
         condition: cCondition,
         damage: damage,
       },
@@ -143,7 +169,7 @@ export default function Recommendations() {
     // 3. Process achievements metrics
     await checkAchievements(user.id);
 
-    // 4. Retrieve refreshed profile score state properties
+    // 4. Retrieve refreshed profile score state
     const { data: updatedProfile } = await supabase
       .from("profiles")
       .select("score")
@@ -151,7 +177,35 @@ export default function Recommendations() {
       .single();
 
     setUserScore(updatedProfile?.score || 0);
-    alert("Coin added + score updated! Refresh or change page to update the recommendations list.");
+
+    // 5. Compute completed & progressed achievements and trigger banner
+    let completed: ReturnType<typeof computeAchievementChanges>["completed"] = [];
+    let progressed: ReturnType<typeof computeAchievementChanges>["progressed"] = [];
+
+    if (beforeCoins && catalogTotals) {
+      const addedCoin: Coin = {
+        id: coin.id,
+        year: Number(coin.year),
+        rarity: Number(coin.rarity),
+        metal: coin.metal || "",
+        condition: cCondition,
+      };
+      const diff = computeAchievementChanges(
+        beforeCoins,
+        [...beforeCoins, addedCoin],
+        catalogTotals
+      );
+      completed = diff.completed;
+      progressed = diff.progressed;
+    }
+
+    startBanner({
+      rarityLabel: getRarityLabel(coin.rarity),
+      coinName: coin.name,
+      username: userDisplayName || "Collector",
+      completed,
+      progressed,
+    });
   }
 
   useEffect(() => {
@@ -173,11 +227,16 @@ export default function Recommendations() {
     checkUser();
   }, [page]);
 
-  // Compute specific layout boundaries for our current subset of recommendations
-  const displayedCoins = coins.slice((page - 1) * coinsPerPage, page * coinsPerPage);
+  const displayedCoins = coins.slice(
+    (page - 1) * coinsPerPage,
+    page * coinsPerPage
+  );
 
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
+      {/* Coin Added + Achievements Animated Banner */}
+      <CoinAddedBanner stage={bannerStage} />
+
       <div className="flex justify-between items-center mb-4">
         <h1 className="text-4xl font-bold">Recommended Additions</h1>
         <Link href="/" className="bg-black text-white px-4 py-2 rounded text-sm font-medium">
@@ -187,7 +246,9 @@ export default function Recommendations() {
 
       {userDisplayName && (
         <div className="mb-8">
-          <p className="text-lg text-gray-700 font-semibold">User: {userDisplayName} | Current Score: {userScore}</p>
+          <p className="text-lg text-gray-700 font-semibold">
+            User: {userDisplayName} | Current Score: {userScore}
+          </p>
           <div className="flex gap-4 mt-2">
             <Link href="/my-coins" className="text-blue-600 underline text-sm">My Coins</Link>
             <Link href="/leaderboard" className="text-blue-600 underline text-sm">Leaderboard</Link>
@@ -197,7 +258,9 @@ export default function Recommendations() {
       )}
 
       {loading ? (
-        <div className="text-center py-12 text-lg font-semibold">Analyzing missing collection steps...</div>
+        <div className="text-center py-12 text-lg font-semibold">
+          Analyzing missing collection steps...
+        </div>
       ) : displayedCoins.length === 0 ? (
         <div className="text-center py-12 text-gray-500 bg-white border rounded-xl shadow-sm">
           No missing coins found on this page selection tab!
@@ -209,29 +272,51 @@ export default function Recommendations() {
               <div>
                 <h2 className="text-2xl font-bold truncate">{coin.name}</h2>
                 <div className="flex gap-2 mt-2">
-                  <img src={coin.obverse_url} alt="Obverse View" className="w-1/2 h-36 object-contain border rounded p-1" />
-                  <img src={coin.reverse_url} alt="Reverse View" className="w-1/2 h-36 object-contain border rounded p-1" />
+                  <img
+                    src={coin.obverse_url}
+                    alt="Obverse View"
+                    className="w-1/2 h-36 object-contain border rounded p-1"
+                  />
+                  <img
+                    src={coin.reverse_url}
+                    alt="Reverse View"
+                    className="w-1/2 h-36 object-contain border rounded p-1"
+                  />
                 </div>
 
                 <div className="mt-4 space-y-1 text-sm text-gray-700">
                   <p><span className="font-semibold">Year:</span> {coin.year}</p>
                   <p><span className="font-semibold">Denomination:</span> {coin.denomination}</p>
                   <p><span className="font-semibold">Metal:</span> {coin.metal}</p>
-                  {coin.ruling_authority && <p><span className="font-semibold">Authority:</span> {coin.ruling_authority}</p>}
-                  {coin.fineness && coin.fineness > 0 ? <p><span className="font-semibold">Fineness:</span> {coin.fineness}</p> : null}
+                  {coin.ruling_authority && (
+                    <p><span className="font-semibold">Authority:</span> {coin.ruling_authority}</p>
+                  )}
+                  {coin.fineness && coin.fineness > 0 ? (
+                    <p><span className="font-semibold">Fineness:</span> {coin.fineness}</p>
+                  ) : null}
                   <p><span className="font-semibold">Mintage:</span> {coin.mintage ?? "Unknown"}</p>
                   <p>
                     <span className="font-semibold">Rarity Tier:</span>
-                    <span className={`font-bold ml-2 ${
-                      coin.rarity >= 70 ? "text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-yellow-500 to-blue-500"
-                      : coin.rarity >= 60 ? "text-red-600"
-                      : coin.rarity >= 50 ? "text-purple-600"
-                      : coin.rarity >= 40 ? "text-blue-900"
-                      : coin.rarity >= 30 ? "text-yellow-500"
-                      : coin.rarity >= 20 ? "text-green-500"
-                      : coin.rarity >= 10 ? "text-blue-300" : "text-gray-500"
-                    }`}>
-                      {coin.rarity >= 70 ? "Unique" : coin.rarity >= 60 ? "Mythic" : coin.rarity >= 50 ? "Legendary" : coin.rarity >= 40 ? "Epic" : coin.rarity >= 30 ? "Rare" : coin.rarity >= 20 ? "Uncommon" : coin.rarity >= 10 ? "Common" : "Basic"}
+                    <span
+                      className={`font-bold ml-2 ${
+                        coin.rarity >= 70
+                          ? "text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-yellow-500 to-blue-500"
+                          : coin.rarity >= 60
+                          ? "text-red-600"
+                          : coin.rarity >= 50
+                          ? "text-purple-600"
+                          : coin.rarity >= 40
+                          ? "text-blue-900"
+                          : coin.rarity >= 30
+                          ? "text-yellow-500"
+                          : coin.rarity >= 20
+                          ? "text-green-500"
+                          : coin.rarity >= 10
+                          ? "text-blue-300"
+                          : "text-gray-500"
+                      }`}
+                    >
+                      {getRarityLabel(coin.rarity)}
                     </span>
                   </p>
                 </div>
@@ -314,7 +399,7 @@ export default function Recommendations() {
 
               <button
                 className="bg-green-600 hover:bg-green-700 transition-colors text-white font-semibold px-4 py-2 mt-4 w-full rounded shadow-sm"
-                onClick={() => addToCollection(coin.coin_id, coin.rarity)}
+                onClick={() => addToCollection(coin)}
               >
                 I Own This Piece
               </button>
@@ -323,14 +408,16 @@ export default function Recommendations() {
         </div>
       )}
 
-      {/* Pagination component hardcoded cleanly to exactly 11 page frames */}
+      {/* Pagination */}
       <div className="flex flex-wrap justify-center gap-2 mt-8">
         {Array.from({ length: totalPages }, (_, i) => (
           <button
             key={i + 1}
             onClick={() => setPage(i + 1)}
             className={`px-4 py-2 rounded border font-medium text-sm transition-all ${
-              page === i + 1 ? "bg-blue-600 text-white shadow-sm border-blue-600" : "bg-white text-black hover:bg-gray-50"
+              page === i + 1
+                ? "bg-blue-600 text-white shadow-sm border-blue-600"
+                : "bg-white text-black hover:bg-gray-50"
             }`}
           >
             {i + 1}
