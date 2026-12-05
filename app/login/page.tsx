@@ -18,6 +18,7 @@ export default function LoginPage() {
     async function checkCurrentSession() {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
+        sessionStorage.removeItem("guestMode");
         router.push("/");
       }
     }
@@ -29,6 +30,11 @@ export default function LoginPage() {
     const cleanName = name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
     return `${cleanName}@coinapp.internal`;
   };
+
+  function handleJoinAsGuest() {
+    sessionStorage.setItem("guestMode", "true");
+    router.push("/");
+  }
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -45,7 +51,7 @@ export default function LoginPage() {
 
     if (isSignUp) {
       // --- SIGN UP ---
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      const { error: signUpError } = await supabase.auth.signUp({
         email,
         password,
       });
@@ -64,7 +70,7 @@ export default function LoginPage() {
         return;
       }
 
-      // Insert profile with default 1 permission level
+      // Insert profile with default 20 permission level
       const { error: profileError } = await supabase
         .from("profiles")
         .insert([
@@ -72,13 +78,14 @@ export default function LoginPage() {
             id: user.id,
             display_name: displayName,
             score: 0,
-            perms: 1, // Default user level
+            perms: 20, // Default user level
           },
         ]);
 
       if (profileError) {
         setError(profileError.message);
       } else {
+        sessionStorage.removeItem("guestMode");
         alert("Account created successfully!");
         router.push("/");
       }
@@ -96,6 +103,7 @@ export default function LoginPage() {
       }
 
       if (data?.user) {
+        sessionStorage.removeItem("guestMode");
         await checkAchievements(data.user.id);
         router.push("/");
       }
@@ -150,6 +158,18 @@ export default function LoginPage() {
             {loading ? "Processing..." : isSignUp ? "Create Account" : "Sign In"}
           </button>
         </form>
+
+        {/* Guest Access Option */}
+        <div className="mt-4 pt-4 border-t border-gray-200">
+          <button
+            type="button"
+            onClick={handleJoinAsGuest}
+            disabled={loading}
+            className="w-full bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-300 font-semibold py-2.5 rounded transition"
+          >
+            Join as Guest
+          </button>
+        </div>
 
         <div className="mt-6 text-center text-sm">
           <span className="text-gray-600">

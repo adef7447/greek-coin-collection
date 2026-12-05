@@ -11,7 +11,7 @@ const HALF_WINDOW = 10;
 
 // Album geometric constants (in mm)
 const ALBUM_BG_URL =
-  "https://knrzwjzmvrfpuinvjggg.supabase.co/storage/v1/object/public/coin%20photos/image_2026-12-05_004525546.png";
+  "https://knrzwjzmvrfpuinvjggg.supabase.co/storage/v1/object/public/coin%20photos/albumbackround.png";
 const PAGE_W = 183;
 const PAGE_H = 250;
 const EDGE_MARGIN = 20;
