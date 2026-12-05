@@ -19,8 +19,8 @@ const USABLE_W = PAGE_W - 2 * EDGE_MARGIN; // 143mm
 const USABLE_H = PAGE_H - 2 * EDGE_MARGIN; // 210mm
 const MIN_HOLE_GAP = 9;
 const TITLE_OFFSET_BELOW_HOLE = 4;
-const COIN_TITLE_HEIGHT = 2;
-const BLOCK_TITLE_HEIGHT = 5;
+const COIN_TITLE_HEIGHT = 2.6;
+const BLOCK_TITLE_HEIGHT = 10;
 const BLOCK_TITLE_CLEARANCE = 10;
 
 const ALLOWED_DENOMINATIONS = [
@@ -28,16 +28,132 @@ const ALLOWED_DENOMINATIONS = [
   500, 1000, 2500, 5000, 10000, 20000,
 ];
 
+type RarityTier =
+  | "basic"
+  | "common"
+  | "uncommon"
+  | "rare"
+  | "epic"
+  | "legendary"
+  | "mythic"
+  | "unique";
+
+const RARITY_OPTIONS: { key: RarityTier; label: string }[] = [
+  { key: "basic", label: "Basic" },
+  { key: "common", label: "Common" },
+  { key: "uncommon", label: "Uncommon" },
+  { key: "rare", label: "Rare" },
+  { key: "epic", label: "Epic" },
+  { key: "legendary", label: "Legendary" },
+  { key: "mythic", label: "Mythic" },
+  { key: "unique", label: "Unique" },
+];
+
+const DEFAULT_INCLUDED_RARITIES: Record<RarityTier, boolean> = {
+  basic: true,
+  common: true,
+  uncommon: true,
+  rare: true,
+  epic: true,
+  legendary: true,
+  mythic: false,
+  unique: false,
+};
+
+function getRarityTier(rarity: number | null | undefined): RarityTier {
+  const r = Number(rarity ?? 0);
+  if (r >= 70) return "unique";
+  if (r >= 60) return "mythic";
+  if (r >= 50) return "legendary";
+  if (r >= 40) return "epic";
+  if (r >= 30) return "rare";
+  if (r >= 20) return "uncommon";
+  if (r >= 10) return "common";
+  return "basic";
+}
+
+interface CollectorCardTheme {
+  cardStyle: React.CSSProperties;
+  imageBgStyle: React.CSSProperties;
+  isDark: boolean;
+}
+
+const COLLECTOR_CARD_THEMES: Record<RarityTier, CollectorCardTheme> = {
+  basic: {
+    cardStyle: { backgroundColor: "#f3f4f6", borderColor: "#d1d5db" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #e5e7eb 100%)",
+    },
+    isDark: false,
+  },
+  common: {
+    cardStyle: { backgroundColor: "#cbd5e1", borderColor: "#94a3b8" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #dbeafe 100%)",
+    },
+    isDark: false,
+  },
+  uncommon: {
+    cardStyle: { backgroundColor: "#22c55e", borderColor: "#15803d" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #bbf7d0 100%)",
+    },
+    isDark: false,
+  },
+  rare: {
+    cardStyle: { backgroundColor: "#f97316", borderColor: "#c2410c" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #fed7aa 100%)",
+    },
+    isDark: false,
+  },
+  epic: {
+    cardStyle: { backgroundColor: "#1e3a8a", borderColor: "#172554" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #bfdbfe 100%)",
+    },
+    isDark: true,
+  },
+  legendary: {
+    cardStyle: { backgroundColor: "#7e22ce", borderColor: "#581c87" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #e9d5ff 100%)",
+    },
+    isDark: true,
+  },
+  mythic: {
+    cardStyle: { backgroundColor: "#dc2626", borderColor: "#991b1b" },
+    imageBgStyle: {
+      background: "radial-gradient(circle, #ffffff 35%, #fecaca 100%)",
+    },
+    isDark: true,
+  },
+  unique: {
+    cardStyle: {
+      background:
+        "linear-gradient(135deg, #ef4444 0%, #f97316 18%, #eab308 36%, #22c55e 54%, #3b82f6 74%, #a855f7 100%)",
+      borderColor: "#7e22ce",
+    },
+    imageBgStyle: {
+      background:
+        "radial-gradient(circle, rgba(255,255,255,0.96) 38%, rgba(254,202,202,0.55) 60%, rgba(254,240,138,0.55) 75%, rgba(187,247,208,0.55) 88%, rgba(216,180,254,0.65) 100%)",
+    },
+    isDark: true,
+  },
+};
+
 interface CatalogCoin {
   id: number;
   name: string;
   year: number;
   denomination: number;
   dimensions: number | string | null;
+  rarity: number | null;
 }
 
 interface AlbumCoinSlot {
   coinId: number;
+  coinName: string;
   cx: number; // center x in mm (front orientation)
   cy: number; // center y in mm
   diameter: number; // in mm
@@ -63,6 +179,14 @@ interface PackedRow {
 type PageElement =
   | { type: "heading"; text: string; height: number }
   | { type: "row"; row: PackedRow; height: number };
+
+interface FullscreenCoinState {
+  title: string;
+  coinName: string;
+  side: "front" | "back";
+  status: "photo" | "magenta" | "black";
+  photoUrl?: string;
+}
 
 // Helper map for numeric conditions to friendly grade labels
 const CONDITION_MAP: { [key: number]: string } = {
@@ -205,12 +329,10 @@ function finalizeAlbumPage(elements: PageElement[], pageNumber: number): AlbumPa
     const equalGap = (USABLE_H - sumHeights) / gapCount;
 
     if (equalGap >= BLOCK_TITLE_CLEARANCE) {
-      // All gaps (row-to-row and heading-to-row) can be identically equal
       for (let i = 0; i < gapCount; i++) {
         gaps.push(equalGap);
       }
     } else {
-      // Tight page with heading(s): lock heading gaps at 10mm and distribute remainder equally across row gaps
       let lockedSum = 0;
       let rowGapCount = 0;
       const isHeadingGap: boolean[] = [];
@@ -251,6 +373,7 @@ function finalizeAlbumPage(elements: PageElement[], pageNumber: number): AlbumPa
         const item = row.coins[0];
         slots.push({
           coinId: item.coin.id,
+          coinName: item.coin.name,
           cx: PAGE_W / 2,
           cy: centerY,
           diameter: item.diameter,
@@ -265,6 +388,7 @@ function finalizeAlbumPage(elements: PageElement[], pageNumber: number): AlbumPa
           const cx = cursorX + item.diameter / 2;
           slots.push({
             coinId: item.coin.id,
+            coinName: item.coin.name,
             cx,
             cy: centerY,
             diameter: item.diameter,
@@ -281,7 +405,7 @@ function finalizeAlbumPage(elements: PageElement[], pageNumber: number): AlbumPa
   return { pageNumber, headings, slots };
 }
 
-// Compute the full set of album pages from the universal catalog
+// Compute the full set of album pages from the filtered catalog
 function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
   const pages: AlbumPageData[] = [];
   let currentElements: PageElement[] = [];
@@ -330,13 +454,13 @@ function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
       height: BLOCK_TITLE_HEIGHT,
     };
 
-    // Check if this block can start on the current page (needs title + 2 rows, or 1 if block only has 1 row)
+    // Start on current page only if title + 2 rows fit (or 1 if block only has 1 row)
     if (currentElements.length > 0) {
       const requiredRows = Math.min(2, rows.length);
       let neededH =
-        BLOCK_TITLE_CLEARANCE + // gap from previous row to new heading
-        BLOCK_TITLE_HEIGHT +    // heading height
-        BLOCK_TITLE_CLEARANCE + // gap from heading to row 0
+        BLOCK_TITLE_CLEARANCE +
+        BLOCK_TITLE_HEIGHT +
+        BLOCK_TITLE_CLEARANCE +
         rows[0].maxDiameter;
 
       if (requiredRows === 2) {
@@ -348,14 +472,12 @@ function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
       }
     }
 
-    // Place heading on the active page
     if (currentElements.length > 0) {
       currentUsedH += BLOCK_TITLE_CLEARANCE;
     }
     currentElements.push(headingEl);
     currentUsedH += BLOCK_TITLE_HEIGHT;
 
-    // Place each row sequentially, starting a new page when full
     for (const row of rows) {
       const rowEl: PageElement = { type: "row", row, height: row.maxDiameter };
       const gapBefore =
@@ -385,14 +507,16 @@ function AlbumPageView({
   page,
   side,
   ownedMap,
+  onCoinClick,
 }: {
   kind: "cover" | "blank" | "coins";
   page?: AlbumPageData;
   side?: "front" | "back";
   ownedMap: Map<number, { image1: string; image2: string }>;
+  onCoinClick?: (coin: FullscreenCoinState) => void;
 }) {
   return (
-    <div className="relative w-full aspect-[183/250] rounded-sm overflow-hidden shadow-lg border border-stone-400 bg-stone-200 select-none">
+    <div className="relative w-full aspect-[183/250] overflow-hidden bg-stone-200 select-none">
       <svg
         viewBox={`0 0 ${PAGE_W} ${PAGE_H}`}
         className="w-full h-full block"
@@ -427,21 +551,24 @@ function AlbumPageView({
         )}
 
         {/* Coin page (Front or Back) */}
-        {kind === "coins" && page && (
+        {kind === "coins" && page && side && (
           <>
             <defs>
               {page.slots.map((slot) => {
                 const x = side === "back" ? PAGE_W - slot.cx : slot.cx;
                 const r = slot.diameter / 2;
                 return (
-                  <clipPath key={`clip-${side}-${slot.coinId}`} id={`clip-${side}-${page.pageNumber}-${slot.coinId}`}>
+                  <clipPath
+                    key={`clip-${side}-${slot.coinId}`}
+                    id={`clip-${side}-${page.pageNumber}-${slot.coinId}`}
+                  >
                     <circle cx={x} cy={slot.cy} r={r} />
                   </clipPath>
                 );
               })}
             </defs>
 
-            {/* Denomination block titles (5mm height) */}
+            {/* Denomination block titles (10mm height) */}
             {page.headings.map((h, i) => (
               <text
                 key={`heading-${i}`}
@@ -453,7 +580,7 @@ function AlbumPageView({
                 fontWeight="700"
                 fill="#111827"
                 stroke="rgba(255,255,255,0.6)"
-                strokeWidth="0.4"
+                strokeWidth="0.5"
                 paintOrder="stroke"
               >
                 {h.text}
@@ -469,16 +596,44 @@ function AlbumPageView({
                 ? (side === "back" ? owned.image2 : owned.image1).trim()
                 : "";
 
+              const handleSlotClick = () => {
+                if (!onCoinClick) return;
+                if (!owned) {
+                  onCoinClick({
+                    title: slot.title,
+                    coinName: slot.coinName,
+                    side,
+                    status: "black",
+                  });
+                } else if (!photoUrl) {
+                  onCoinClick({
+                    title: slot.title,
+                    coinName: slot.coinName,
+                    side,
+                    status: "magenta",
+                  });
+                } else {
+                  onCoinClick({
+                    title: slot.title,
+                    coinName: slot.coinName,
+                    side,
+                    status: "photo",
+                    photoUrl,
+                  });
+                }
+              };
+
               return (
-                <g key={`slot-${side}-${slot.coinId}`}>
+                <g
+                  key={`slot-${side}-${slot.coinId}`}
+                  onClick={handleSlotClick}
+                  className="cursor-pointer"
+                >
                   {!owned ? (
-                    // Missing coin: black circle
                     <circle cx={x} cy={slot.cy} r={r} fill="#000000" />
                   ) : !photoUrl ? (
-                    // Owned coin without link: magenta circle
                     <circle cx={x} cy={slot.cy} r={r} fill="#ff00ff" />
                   ) : (
-                    // Owned coin with photo link scaled to exact diameter
                     <>
                       <circle cx={x} cy={slot.cy} r={r} fill="#1f2937" />
                       <image
@@ -501,7 +656,7 @@ function AlbumPageView({
                     </>
                   )}
 
-                  {/* Individual coin title: 4mm below hole, 2mm font height */}
+                  {/* Individual coin title: 4mm below hole, 2.6mm font height */}
                   <text
                     x={x}
                     y={slot.cy + r + TITLE_OFFSET_BELOW_HOLE}
@@ -510,8 +665,8 @@ function AlbumPageView({
                     fontSize={COIN_TITLE_HEIGHT}
                     fontWeight="600"
                     fill="#111827"
-                    stroke="rgba(255,255,255,0.7)"
-                    strokeWidth="0.25"
+                    stroke="rgba(255,255,255,0.75)"
+                    strokeWidth="0.3"
                     paintOrder="stroke"
                   >
                     {slot.title}
@@ -540,12 +695,30 @@ function MyCoinsContent() {
   const [binderOwnerName, setBinderOwnerName] = useState("");
   const [isReadOnly, setIsReadOnly] = useState(false);
 
-  // View mode, List pagination, and Album spread state
+  // View mode, Collector Cards mode, List pagination, and Album state
   const [viewMode, setViewMode] = useState<"list" | "album">("list");
+  const [collectorCardsView, setCollectorCardsView] = useState(false);
   const [itemsPerPage, setItemsPerPage] = useState(15);
   const [startPage, setStartPage] = useState(1);
   const [endPage, setEndPage] = useState(1);
   const [spreadIndex, setSpreadIndex] = useState(0);
+  const [includedRarities, setIncludedRarities] = useState<Record<RarityTier, boolean>>(
+    DEFAULT_INCLUDED_RARITIES
+  );
+  const [fullscreenCoin, setFullscreenCoin] = useState<FullscreenCoinState | null>(null);
+
+  // Album zoom & pan state
+  const [albumZoom, setAlbumZoom] = useState(1);
+  const [albumPan, setAlbumPan] = useState({ x: 0, y: 0 });
+  const albumViewportRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef({
+    isDragging: false,
+    didMove: false,
+    startX: 0,
+    startY: 0,
+    originX: 0,
+    originY: 0,
+  });
 
   // Track save status per card
   const [saveStatus, setSaveStatus] = useState<{ [userCoinId: number]: "Idle" | "Saving..." | "Saved!" }>({});
@@ -566,7 +739,7 @@ function MyCoinsContent() {
     while (true) {
       const { data, error } = await supabase
         .from("coins")
-        .select("id, name, year, denomination, dimensions")
+        .select("id, name, year, denomination, dimensions, rarity")
         .range(from, from + chunkSize - 1);
 
       if (error) {
@@ -723,7 +896,6 @@ function MyCoinsContent() {
     const confirmDelete = confirm("Are you sure you want to remove this coin from your collection?");
     if (!confirmDelete) return;
 
-    // 1. Locate coin details to determine its score value before deleting
     const targetItem = userCoins.find((uc) => uc.id === userCoinId);
     const coinRarity = targetItem?.coins?.rarity ?? 0;
     const scoreToDeduct = getScoreFromRarity(coinRarity);
@@ -731,7 +903,6 @@ function MyCoinsContent() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
 
-    // 2. Delete the user coin entry from the database
     const { error } = await supabase
       .from("user_coins")
       .delete()
@@ -742,7 +913,6 @@ function MyCoinsContent() {
       return;
     }
 
-    // 3. Deduct score by passing a negative integer to increment_score
     const { error: scoreError } = await supabase.rpc("increment_score", {
       user_id_input: user.id,
       amount: -scoreToDeduct,
@@ -769,15 +939,132 @@ function MyCoinsContent() {
     fetchMyCollection();
   }, [router, targetUserId]);
 
-  // Keep pagination bounds valid if coins are removed or page size changes
+  // Keep List View pagination bounds valid
   useEffect(() => {
     const maxPages = Math.max(1, Math.ceil(userCoins.length / itemsPerPage));
     if (startPage > maxPages) setStartPage(maxPages);
     if (endPage > maxPages) setEndPage(maxPages);
   }, [userCoins.length, itemsPerPage, startPage, endPage]);
 
-  // Build album pages once from the universal catalog
-  const albumPages = useMemo(() => buildAlbumPages(catalogCoins), [catalogCoins]);
+  // Filter catalog by selected rarities and build album pages
+  const filteredCatalogCoins = useMemo(() => {
+    return catalogCoins.filter((c) => includedRarities[getRarityTier(c.rarity)]);
+  }, [catalogCoins, includedRarities]);
+
+  const albumPages = useMemo(
+    () => buildAlbumPages(filteredCatalogCoins),
+    [filteredCatalogCoins]
+  );
+
+  // Clamp spreadIndex if rarity filters reduce page count
+  useEffect(() => {
+    if (spreadIndex > albumPages.length) {
+      setSpreadIndex(albumPages.length);
+    }
+  }, [albumPages.length, spreadIndex]);
+
+  // Reset zoom & pan when changing spreads or leaving album view
+  useEffect(() => {
+    setAlbumZoom(1);
+    setAlbumPan({ x: 0, y: 0 });
+  }, [spreadIndex, viewMode]);
+
+  // Close fullscreen coin modal on Escape
+  useEffect(() => {
+    if (!fullscreenCoin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreenCoin(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreenCoin]);
+
+  // Non-passive mouse wheel listener for smooth zoom on the album
+  useEffect(() => {
+    if (viewMode !== "album") return;
+    const el = albumViewportRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left - rect.width / 2;
+      const cursorY = e.clientY - rect.top - rect.height / 2;
+
+      setAlbumZoom((prevZoom) => {
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        const nextZoom = Math.min(5, Math.max(1, Number((prevZoom * factor).toFixed(4))));
+
+        if (nextZoom === 1) {
+          setAlbumPan({ x: 0, y: 0 });
+        } else if (nextZoom !== prevZoom) {
+          const ratio = nextZoom / prevZoom;
+          setAlbumPan((prevPan) => {
+            const nextX = cursorX - (cursorX - prevPan.x) * ratio;
+            const nextY = cursorY - (cursorY - prevPan.y) * ratio;
+            const maxPanX = ((nextZoom - 1) * rect.width) / 2;
+            const maxPanY = ((nextZoom - 1) * rect.height) / 2;
+            return {
+              x: Math.max(-maxPanX, Math.min(maxPanX, nextX)),
+              y: Math.max(-maxPanY, Math.min(maxPanY, nextY)),
+            };
+          });
+        }
+
+        return nextZoom;
+      });
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, [viewMode]);
+
+  // Drag-to-pan handlers when zoomed in
+  const handleAlbumMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (albumZoom <= 1) return;
+    dragStateRef.current = {
+      isDragging: true,
+      didMove: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: albumPan.x,
+      originY: albumPan.y,
+    };
+  };
+
+  const handleAlbumMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.isDragging || albumZoom <= 1) return;
+    const dx = e.clientX - dragStateRef.current.startX;
+    const dy = e.clientY - dragStateRef.current.startY;
+
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      dragStateRef.current.didMove = true;
+    }
+
+    const el = albumViewportRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const maxPanX = ((albumZoom - 1) * rect.width) / 2;
+    const maxPanY = ((albumZoom - 1) * rect.height) / 2;
+
+    setAlbumPan({
+      x: Math.max(-maxPanX, Math.min(maxPanX, dragStateRef.current.originX + dx)),
+      y: Math.max(-maxPanY, Math.min(maxPanY, dragStateRef.current.originY + dy)),
+    });
+  };
+
+  const handleAlbumMouseUpOrLeave = () => {
+    dragStateRef.current.isDragging = false;
+  };
+
+  const handleAlbumCoinClick = (coin: FullscreenCoinState) => {
+    if (dragStateRef.current.didMove) {
+      dragStateRef.current.didMove = false;
+      return;
+    }
+    setFullscreenCoin(coin);
+  };
 
   // Map coin.id -> user's live image1/image2 values
   const ownedCoinMap = useMemo(() => {
@@ -817,10 +1104,13 @@ function MyCoinsContent() {
     setEndPage((prev) => Math.min(totalPages, prev + 1));
   };
 
+  const toggleRarity = (tier: RarityTier) => {
+    setIncludedRarities((prev) => ({ ...prev, [tier]: !prev[tier] }));
+  };
+
   const renderPagination = () => {
     if (totalPages === 0) return null;
 
-    // Window of at most 21 pages, centered on the current page when possible
     const currentPage = endPage;
     let windowStart = Math.max(1, currentPage - HALF_WINDOW);
     let windowEnd = windowStart + MAX_VISIBLE_PAGES - 1;
@@ -917,44 +1207,103 @@ function MyCoinsContent() {
           </div>
         )}
 
-        {/* Centered Album View / List View toggle button */}
-        <div className="flex justify-center mb-8">
+        {/* Centered Album View / List View toggle + Collector Cards View toggle below it in List View */}
+        <div className="flex flex-col items-center gap-3 mb-6">
           <button
             onClick={() => setViewMode((prev) => (prev === "list" ? "album" : "list"))}
             className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow transition"
           >
             {viewMode === "list" ? "Album View" : "List View"}
           </button>
+
+          {viewMode === "list" && (
+            <label className="inline-flex items-center gap-2 px-4 py-1.5 rounded-md bg-white border border-blue-200 shadow-sm cursor-pointer select-none text-sm font-semibold text-blue-900 hover:bg-blue-50 transition">
+              <input
+                type="checkbox"
+                checked={collectorCardsView}
+                onChange={(e) => setCollectorCardsView(e.target.checked)}
+                className="w-4 h-4 accent-blue-600 cursor-pointer"
+              />
+              Collector Cards View
+            </label>
+          )}
         </div>
 
         {/* ALBUM VIEW */}
         {viewMode === "album" ? (
           <div className="w-full">
-            {/* Two-page spread */}
-            <div className="grid grid-cols-2 gap-1 md:gap-2 items-start">
-              {/* Left page: Page 0 (cover) on spread 0, otherwise Back of page `spreadIndex` */}
-              {spreadIndex === 0 ? (
-                <AlbumPageView kind="cover" ownedMap={ownedCoinMap} />
-              ) : (
-                <AlbumPageView
-                  kind="coins"
-                  page={albumPages[spreadIndex - 1]}
-                  side="back"
-                  ownedMap={ownedCoinMap}
-                />
-              )}
+            {/* Rarity filter checkboxes above the album */}
+            <div className="flex flex-wrap justify-center items-center gap-x-4 gap-y-2 mb-5 bg-white/90 border border-stone-300 rounded-md px-4 py-2.5 shadow-sm">
+              <span className="text-sm font-bold text-gray-800 mr-1">Include:</span>
+              {RARITY_OPTIONS.map((opt) => (
+                <label
+                  key={opt.key}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={includedRarities[opt.key]}
+                    onChange={() => toggleRarity(opt.key)}
+                    className="w-4 h-4 accent-amber-900 cursor-pointer"
+                  />
+                  {opt.label}
+                </label>
+              ))}
+            </div>
 
-              {/* Right page: Front of page `spreadIndex + 1`, or blank last page */}
-              {spreadIndex < albumPages.length ? (
-                <AlbumPageView
-                  kind="coins"
-                  page={albumPages[spreadIndex]}
-                  side="front"
-                  ownedMap={ownedCoinMap}
+            {/* Zoomable Album Viewport */}
+            <div
+              ref={albumViewportRef}
+              onMouseDown={handleAlbumMouseDown}
+              onMouseMove={handleAlbumMouseMove}
+              onMouseUp={handleAlbumMouseUpOrLeave}
+              onMouseLeave={handleAlbumMouseUpOrLeave}
+              className={`w-full overflow-hidden rounded-sm shadow-xl border-2 border-[#3b2314] bg-[#3b2314] ${
+                albumZoom > 1 ? "cursor-grab active:cursor-grabbing" : ""
+              }`}
+            >
+              <div
+                style={{
+                  transform: `translate(${albumPan.x}px, ${albumPan.y}px) scale(${albumZoom})`,
+                  transformOrigin: "center center",
+                }}
+                className="grid grid-cols-[1fr_14px_1fr] items-stretch will-change-transform"
+              >
+                {/* Left page: Page 0 (cover) on spread 0, otherwise Back of page `spreadIndex` */}
+                {spreadIndex === 0 ? (
+                  <AlbumPageView kind="cover" ownedMap={ownedCoinMap} />
+                ) : (
+                  <AlbumPageView
+                    kind="coins"
+                    page={albumPages[spreadIndex - 1]}
+                    side="back"
+                    ownedMap={ownedCoinMap}
+                    onCoinClick={handleAlbumCoinClick}
+                  />
+                )}
+
+                {/* Dark brown strip (spine) between the two pages */}
+                <div
+                  className="w-full h-full bg-[#3b2314] shadow-inner"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, #2a180d 0%, #4a2c1a 50%, #2a180d 100%)",
+                  }}
                 />
-              ) : (
-                <AlbumPageView kind="blank" ownedMap={ownedCoinMap} />
-              )}
+
+                {/* Right page: Front of page `spreadIndex + 1`, or blank last page */}
+                {spreadIndex < albumPages.length ? (
+                  <AlbumPageView
+                    kind="coins"
+                    page={albumPages[spreadIndex]}
+                    side="front"
+                    ownedMap={ownedCoinMap}
+                    onCoinClick={handleAlbumCoinClick}
+                  />
+                ) : (
+                  <AlbumPageView kind="blank" ownedMap={ownedCoinMap} />
+                )}
+              </div>
             </div>
 
             {/* Album navigation: Previous on far left, Next on far right */}
@@ -1006,8 +1355,29 @@ function MyCoinsContent() {
                     const conditionLabel = CONDITION_MAP[uc.condition] || `Unknown (${uc.condition})`;
                     const damageLabel = decodeDamageSignature(uc.damage);
 
+                    const rarityTier = getRarityTier(coin.rarity);
+                    const theme = COLLECTOR_CARD_THEMES[rarityTier];
+                    const isDarkCard = collectorCardsView && theme.isDark;
+
+                    const imageContainerClass = collectorCardsView
+                      ? "w-full aspect-square rounded border overflow-hidden flex items-center justify-center p-2"
+                      : "";
+                    const imageClass = collectorCardsView
+                      ? "w-full h-full object-contain"
+                      : "w-full h-48 object-contain rounded border";
+
                     return (
-                      <div key={uc.id} className="border p-4 rounded bg-white shadow flex flex-col justify-between">
+                      <div
+                        key={uc.id}
+                        style={collectorCardsView ? theme.cardStyle : undefined}
+                        className={`border p-4 rounded shadow flex flex-col justify-between transition ${
+                          collectorCardsView
+                            ? isDarkCard
+                              ? "text-white"
+                              : "text-gray-900"
+                            : "bg-white text-black"
+                        }`}
+                      >
                         <div>
                           <div className="flex justify-between items-start">
                             <h2 className="text-2xl font-bold mb-2">{coin.name}</h2>
@@ -1029,55 +1399,95 @@ function MyCoinsContent() {
                             {hasCustomImage ? (
                               <>
                                 {editStates[uc.id]?.image1 && (
-                                  <img
-                                    src={editStates[uc.id].image1}
-                                    alt="Custom obverse view"
-                                    className="w-full h-48 object-contain rounded border bg-gray-50"
-                                    onError={(e) => {
-                                      (e.target as HTMLImageElement).src =
-                                        "https://placehold.co/400?text=Invalid+Image+1+URL";
-                                    }}
-                                  />
+                                  <div
+                                    className={imageContainerClass}
+                                    style={collectorCardsView ? theme.imageBgStyle : undefined}
+                                  >
+                                    <img
+                                      src={editStates[uc.id].image1}
+                                      alt="Custom obverse view"
+                                      className={`${imageClass} ${!collectorCardsView ? "bg-gray-50" : ""}`}
+                                      onError={(e) => {
+                                        (e.target as HTMLImageElement).src =
+                                          "https://placehold.co/400?text=Invalid+Image+1+URL";
+                                      }}
+                                    />
+                                  </div>
                                 )}
                                 {editStates[uc.id]?.image2 && (
-                                  <img
-                                    src={editStates[uc.id].image2}
-                                    alt="Custom reverse view"
-                                    className="w-full h-48 object-contain rounded border bg-gray-50"
-                                    onError={(e) => {
-                                      (e.target as HTMLImageElement).src =
-                                        "https://placehold.co/400?text=Invalid+Image+2+URL";
-                                    }}
-                                  />
+                                  <div
+                                    className={imageContainerClass}
+                                    style={collectorCardsView ? theme.imageBgStyle : undefined}
+                                  >
+                                    <img
+                                      src={editStates[uc.id].image2}
+                                      alt="Custom reverse view"
+                                      className={`${imageClass} ${!collectorCardsView ? "bg-gray-50" : ""}`}
+                                      onError={(e) => {
+                                        (e.target as HTMLImageElement).src =
+                                          "https://placehold.co/400?text=Invalid+Image+2+URL";
+                                      }}
+                                    />
+                                  </div>
                                 )}
                               </>
                             ) : (
                               <>
-                                <img
-                                  src={coin.obverse_url}
-                                  alt={`${coin.name} Default Obverse`}
-                                  className="w-full h-48 object-contain rounded border"
-                                />
-                                <img
-                                  src={coin.reverse_url}
-                                  alt={`${coin.name} Default Reverse`}
-                                  className="w-full h-48 object-contain rounded border mt-2"
-                                />
+                                <div
+                                  className={imageContainerClass}
+                                  style={collectorCardsView ? theme.imageBgStyle : undefined}
+                                >
+                                  <img
+                                    src={coin.obverse_url}
+                                    alt={`${coin.name} Default Obverse`}
+                                    className={imageClass}
+                                  />
+                                </div>
+                                <div
+                                  className={`${imageContainerClass} ${!collectorCardsView ? "mt-2" : ""}`}
+                                  style={collectorCardsView ? theme.imageBgStyle : undefined}
+                                >
+                                  <img
+                                    src={coin.reverse_url}
+                                    alt={`${coin.name} Default Reverse`}
+                                    className={imageClass}
+                                  />
+                                </div>
                               </>
                             )}
                           </div>
 
-                          <div className="text-sm space-y-1 text-gray-700">
+                          <div
+                            className={`text-sm space-y-1 ${
+                              isDarkCard ? "text-gray-100" : "text-gray-700"
+                            }`}
+                          >
                             <p><strong>Year:</strong> {coin.year}</p>
                             <p><strong>Denomination:</strong> {coin.denomination}</p>
                             <p><strong>Metal:</strong> {coin.metal}</p>
                             <p>
                               <strong>Grade:</strong>{" "}
-                              <span className="font-semibold text-blue-900">{conditionLabel}</span>
+                              <span
+                                className={`font-semibold ${
+                                  isDarkCard ? "text-amber-200" : "text-blue-900"
+                                }`}
+                              >
+                                {conditionLabel}
+                              </span>
                             </p>
                             <p>
                               <strong>Damage Details:</strong>{" "}
-                              <span className={damageLabel !== "None" ? "text-red-600 font-semibold" : "text-gray-500"}>
+                              <span
+                                className={
+                                  damageLabel !== "None"
+                                    ? isDarkCard
+                                      ? "text-yellow-200 font-semibold"
+                                      : "text-red-700 font-semibold"
+                                    : isDarkCard
+                                      ? "text-gray-200"
+                                      : "text-gray-600"
+                                }
+                              >
                                 {damageLabel}
                               </span>
                             </p>
@@ -1087,43 +1497,65 @@ function MyCoinsContent() {
                         <div>
                           {isReadOnly ? (
                             editStates[uc.id]?.notes && (
-                              <div className="mt-4 p-2.5 bg-gray-50 rounded border text-xs text-gray-600">
+                              <div className="mt-4 p-2.5 bg-white/90 rounded border text-xs text-gray-800">
                                 <strong>Collector Notes:</strong> {editStates[uc.id].notes}
                               </div>
                             )
                           ) : (
-                            <div className="mt-6 pt-4 border-t border-gray-100 mb-4">
+                            <div
+                              className={`mt-6 pt-4 border-t mb-4 ${
+                                isDarkCard ? "border-white/25" : "border-gray-200"
+                              }`}
+                            >
                               <div className="flex flex-wrap gap-2 items-center justify-between">
                                 <div className="flex flex-col">
-                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 1 URL</span>
+                                  <span
+                                    className={`text-[10px] font-bold mb-0.5 ${
+                                      isDarkCard ? "text-gray-100" : "text-gray-600"
+                                    }`}
+                                  >
+                                    IMG 1 URL
+                                  </span>
                                   <input
                                     type="text"
                                     placeholder="Link 1"
                                     value={editStates[uc.id]?.image1 || ""}
                                     onChange={(e) => handleInputChange(uc.id, "image1", e.target.value)}
-                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                    className="border text-xs p-1.5 rounded bg-white text-black w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
                                   />
                                 </div>
 
                                 <div className="flex flex-col">
-                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">IMG 2 URL</span>
+                                  <span
+                                    className={`text-[10px] font-bold mb-0.5 ${
+                                      isDarkCard ? "text-gray-100" : "text-gray-600"
+                                    }`}
+                                  >
+                                    IMG 2 URL
+                                  </span>
                                   <input
                                     type="text"
                                     placeholder="Link 2"
                                     value={editStates[uc.id]?.image2 || ""}
                                     onChange={(e) => handleInputChange(uc.id, "image2", e.target.value)}
-                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                    className="border text-xs p-1.5 rounded bg-white text-black w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
                                   />
                                 </div>
 
                                 <div className="flex flex-col">
-                                  <span className="text-[10px] text-gray-500 font-bold mb-0.5">Notes</span>
+                                  <span
+                                    className={`text-[10px] font-bold mb-0.5 ${
+                                      isDarkCard ? "text-gray-100" : "text-gray-600"
+                                    }`}
+                                  >
+                                    Notes
+                                  </span>
                                   <input
                                     type="text"
                                     placeholder="Write..."
                                     value={editStates[uc.id]?.notes || ""}
                                     onChange={(e) => handleInputChange(uc.id, "notes", e.target.value)}
-                                    className="border text-xs p-1.5 rounded bg-gray-50 w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
+                                    className="border text-xs p-1.5 rounded bg-white text-black w-16 focus:w-48 transition-all duration-300 ease-in-out outline-none focus:ring-1 focus:ring-blue-500"
                                   />
                                 </div>
                               </div>
@@ -1162,6 +1594,47 @@ function MyCoinsContent() {
           </>
         )}
       </div>
+
+      {/* Fullscreen Coin Modal */}
+      {fullscreenCoin && (
+        <div
+          onClick={() => setFullscreenCoin(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-6"
+        >
+          <button
+            onClick={() => setFullscreenCoin(null)}
+            aria-label="Close fullscreen coin view"
+            className="fixed top-5 right-5 w-11 h-11 rounded-full bg-white/15 hover:bg-white/30 text-white text-2xl font-bold flex items-center justify-center transition"
+          >
+            ✕
+          </button>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-col items-center justify-center max-w-[90vw] max-h-[85vh]"
+          >
+            {fullscreenCoin.status === "photo" && fullscreenCoin.photoUrl ? (
+              <img
+                src={fullscreenCoin.photoUrl}
+                alt={fullscreenCoin.coinName}
+                className="max-w-[85vw] max-h-[75vh] object-contain rounded-full shadow-2xl"
+              />
+            ) : (
+              <div
+                className="w-72 h-72 sm:w-96 sm:h-96 rounded-full shadow-2xl border-2 border-white/25"
+                style={{
+                  backgroundColor:
+                    fullscreenCoin.status === "magenta" ? "#ff00ff" : "#000000",
+                }}
+              />
+            )}
+
+            <p className="mt-5 text-white text-xl font-bold text-center">
+              {fullscreenCoin.coinName} ({fullscreenCoin.side === "front" ? "Obverse" : "Reverse"})
+            </p>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
