@@ -6,7 +6,7 @@ import {
   getScoreFromRarity,
 } from "./achievements";
 
-// Easily adjustable minimum grader weight required for Best_of_site eligibility
+// Easily adjustable minimum grader weight required for Best_of_site graded status
 export const BEST_OF_SITE_MIN_GRADER_WEIGHT = 10;
 export const BEST_OF_SITE_ID = "Best_of_site";
 
@@ -43,18 +43,18 @@ interface CoinPhotoRow {
   owner: string | null;
   obverse_url: string;
   reverse_url: string | null;
-  condition_score: number;
-  total_grader_weight: number;
-  beauty_score: number;
-  color_score: number;
-  proof_score: number;
-  cleaning: number;
-  polishing: number;
-  environmental_damage: number;
-  holed: number;
-  bent: number;
-  damaged: number;
-  altered: number;
+  condition_score: number | null;
+  total_grader_weight: number | null;
+  beauty_score: number | null;
+  color_score: number | null;
+  proof_score: number | null;
+  cleaning: number | null;
+  polishing: number | null;
+  environmental_damage: number | null;
+  holed: number | null;
+  bent: number | null;
+  damaged: number | null;
+  altered: number | null;
 }
 
 interface GradeStep {
@@ -147,24 +147,39 @@ export interface EvaluatedPhotoGrade {
 }
 
 // Compute a coin photo's ranking score (P = 1 .. MS70 = 30, + bonuses, - capped penalties, + 100)
+// Photos below BEST_OF_SITE_MIN_GRADER_WEIGHT are scored / 10 and labeled "U (Ungraded)"
 export function evaluateCoinPhotoGrade(photo: CoinPhotoRow): EvaluatedPhotoGrade {
-  const weight = photo.total_grader_weight > 0 ? photo.total_grader_weight : 1;
+  const rawWeight = photo.total_grader_weight ?? 0;
+  const isUngraded = rawWeight < BEST_OF_SITE_MIN_GRADER_WEIGHT;
+  const weight = rawWeight > 0 ? rawWeight : 1;
+
+  const conditionScore = photo.condition_score ?? 0;
+  const proofScore = photo.proof_score ?? 10;
+  const colorScore = photo.color_score ?? 0;
+  const beautyScore = photo.beauty_score ?? 0;
+  const cleaning = photo.cleaning ?? 0;
+  const polishing = photo.polishing ?? 0;
+  const environmentalDamage = photo.environmental_damage ?? 0;
+  const holed = photo.holed ?? 0;
+  const bent = photo.bent ?? 0;
+  const damaged = photo.damaged ?? 0;
+  const altered = photo.altered ?? 0;
 
   const isDetails =
-    photo.cleaning > 0 ||
-    photo.polishing > 0 ||
-    photo.environmental_damage > 0 ||
-    photo.holed > 0 ||
-    photo.bent > 0 ||
-    photo.damaged > 0 ||
-    photo.altered > 0;
+    cleaning > 0 ||
+    polishing > 0 ||
+    environmentalDamage > 0 ||
+    holed > 0 ||
+    bent > 0 ||
+    damaged > 0 ||
+    altered > 0;
 
-  const snapped = snapConditionScore(photo.condition_score);
+  const snapped = snapConditionScore(conditionScore);
 
   let closestDetailsKey = "VF";
   let minDetailsDiff = Infinity;
   for (const [k, val] of Object.entries(DETAILS_GRADE_MAP)) {
-    const diff = Math.abs(val - photo.condition_score);
+    const diff = Math.abs(val - conditionScore);
     if (diff < minDetailsDiff) {
       minDetailsDiff = diff;
       closestDetailsKey = k;
@@ -182,19 +197,19 @@ export function evaluateCoinPhotoGrade(photo: CoinPhotoRow): EvaluatedPhotoGrade
   let popStrike = "Normal";
   let minStrikeDiff = Infinity;
   for (const [k, val] of Object.entries(STRIKE_MAP)) {
-    const diff = Math.abs(val - photo.proof_score);
+    const diff = Math.abs(val - proofScore);
     if (diff < minStrikeDiff) {
       minStrikeDiff = diff;
       popStrike = k;
     }
   }
 
-  const colorRatio = photo.color_score / weight;
+  const colorRatio = colorScore / weight;
   let popColor = "Normal/BN";
   if (colorRatio >= 1.5) popColor = "RD";
   else if (colorRatio >= 0.5) popColor = "RB";
 
-  const popHasStar = photo.beauty_score > 0;
+  const popHasStar = beautyScore > 0;
 
   // Positive bonuses (apply to non-details coins)
   if (!isDetails) {
@@ -214,34 +229,34 @@ export function evaluateCoinPhotoGrade(photo: CoinPhotoRow): EvaluatedPhotoGrade
   const negatives: number[] = [];
   const damages: string[] = [];
 
-  if (photo.cleaning > 0) {
-    const harsh = photo.cleaning / weight >= 1.5;
+  if (cleaning > 0) {
+    const harsh = cleaning / weight >= 1.5;
     negatives.push(harsh ? 3 : 2);
     damages.push(harsh ? "Harshly Cleaned" : "Cleaned");
   }
-  if (photo.polishing > 0) {
-    const harsh = photo.polishing / weight >= 1.5;
+  if (polishing > 0) {
+    const harsh = polishing / weight >= 1.5;
     negatives.push(harsh ? 3.5 : 3);
     damages.push(harsh ? "Harshly Polished" : "Polished");
   }
-  if (photo.environmental_damage > 0) {
-    const heavy = photo.environmental_damage / weight >= 1.5;
+  if (environmentalDamage > 0) {
+    const heavy = environmentalDamage / weight >= 1.5;
     negatives.push(heavy ? 4 : 3);
     damages.push(heavy ? "Heavy Environmental Damage" : "Environmental Damage");
   }
-  if (photo.holed > 0) {
+  if (holed > 0) {
     negatives.push(5);
     damages.push("Holed");
   }
-  if (photo.bent > 0) {
+  if (bent > 0) {
     negatives.push(2);
     damages.push("Bent");
   }
-  if (photo.damaged > 0) {
+  if (damaged > 0) {
     negatives.push(5);
     damages.push("Damaged");
   }
-  if (photo.altered > 0) {
+  if (altered > 0) {
     negatives.push(3);
     damages.push("Altered");
   }
@@ -254,10 +269,13 @@ export function evaluateCoinPhotoGrade(photo: CoinPhotoRow): EvaluatedPhotoGrade
     score -= totalPenalty;
   }
 
-  // Always add +100 so score is never negative
-  score = Number((score + 100).toFixed(2));
+  // Always add +100 so score is never negative; divide by 10 if under min grader weight
+  const finalScore = isUngraded ? (score + 100) / 10 : score + 100;
+  score = Number(finalScore.toFixed(2));
 
-  const gradeLabel = isDetails
+  const gradeLabel = isUngraded
+    ? "U (Ungraded)"
+    : isDetails
     ? `${closestDetailsKey} Details${damages.length ? ` (${damages.join(", ")})` : ""}`
     : `${getGradePrefix(snapped.step.baseGrade)} ${snapped.step.label}${
         popHasStar ? "*" : ""
@@ -268,9 +286,9 @@ export function evaluateCoinPhotoGrade(photo: CoinPhotoRow): EvaluatedPhotoGrade
   return {
     gradeScore: score,
     gradeLabel,
-    binderCondition: sheldonToBinderCondition(baseSheldon),
-    isDetails,
-    damages,
+    binderCondition: isUngraded ? 0 : sheldonToBinderCondition(baseSheldon),
+    isDetails: isUngraded ? false : isDetails,
+    damages: isUngraded ? [] : damages,
   };
 }
 
@@ -327,7 +345,6 @@ export async function getBestOfSiteCollection(): Promise<BestOfSiteCollection> {
         .not("owner", "is", null)
         .neq("owner", "")
         .neq("owner", BEST_OF_SITE_ID)
-        .gte("total_grader_weight", BEST_OF_SITE_MIN_GRADER_WEIGHT)
         .order("id", { ascending: true })
         .range(from, to)
     ),
@@ -370,7 +387,7 @@ export async function getBestOfSiteCollection(): Promise<BestOfSiteCollection> {
       !existing ||
       evaluation.gradeScore > existing.evaluation.gradeScore ||
       (evaluation.gradeScore === existing.evaluation.gradeScore &&
-        photo.total_grader_weight > existing.photo.total_grader_weight)
+        (photo.total_grader_weight ?? 0) > (existing.photo.total_grader_weight ?? 0))
     ) {
       bestByCoinId.set(photo.coin_id, { photo, coin, evaluation });
     }

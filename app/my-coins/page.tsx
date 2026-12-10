@@ -93,6 +93,7 @@ const COLLECTOR_CARD_THEMES: Record<RarityTier, CollectorCardTheme> = {
 };
 
 const CONDITION_MAP: { [key: number]: string } = {
+  0: "U (Ungraded)",
   1: "P (Poor)",
   2: "FR (Fair)",
   3: "AG (About Good)",
