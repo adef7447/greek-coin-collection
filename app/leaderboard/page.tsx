@@ -4,12 +4,18 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import UserBadge from "@/app/src/components/UserBadge";
+import {
+  BEST_OF_SITE_ID,
+  getBestOfSiteCollection,
+} from "../../lib/bestOfSite";
 
 // Linear permission rank mapping
 const PERM_RANKS = [0, 1, 10, 20, 30, 40, 50, 100, 110, 150, 200, 1000];
 
 export default function Leaderboard() {
   const [players, setPlayers] = useState<any[]>([]);
+  const [bestOfSiteScore, setBestOfSiteScore] = useState<number>(0);
+  const [bestOfSiteCoins, setBestOfSiteCoins] = useState<number>(0);
   const [currentUserPerms, setCurrentUserPerms] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -17,29 +23,46 @@ export default function Leaderboard() {
   async function getLeaderboardAndUser() {
     try {
       setLoading(true);
+
       // 1. Fetch current logged-in user's permission level
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (user) {
         const { data: profile } = await supabase
           .from("profiles")
           .select("perms")
           .eq("id", user.id)
           .single();
-        
-        setCurrentUserPerms(profile?.perms || 1);
-      }
 
-      // 2. Fetch players including perms to construct badges and filtering
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("id, display_name, score, perms")
-        .order("score", { ascending: false });
-
-      if (error) {
-        console.error("Error fetching leaderboard profiles:", error);
+        setCurrentUserPerms(profile?.perms ?? 0);
       } else {
-        setPlayers(data || []);
+        setCurrentUserPerms(0);
       }
+
+      // 2. Fetch real players and Best_of_site stats in parallel
+      const [profilesRes, bestOfSite] = await Promise.all([
+        supabase
+          .from("profiles")
+          .select("id, display_name, score, perms")
+          .order("score", { ascending: false }),
+        getBestOfSiteCollection(),
+      ]);
+
+      if (profilesRes.error) {
+        console.error("Error fetching leaderboard profiles:", profilesRes.error);
+      } else {
+        // Ensure Best_of_site never appears in normal or verified leaderboards
+        const realPlayers = (profilesRes.data || []).filter(
+          (p) =>
+            (p.display_name || "").trim().toLowerCase() !==
+            BEST_OF_SITE_ID.toLowerCase()
+        );
+        setPlayers(realPlayers);
+      }
+
+      setBestOfSiteScore(bestOfSite.totalScore);
+      setBestOfSiteCoins(bestOfSite.coinCount);
     } catch (err) {
       console.error("Unexpected error building leaderboard:", err);
     } finally {
@@ -52,11 +75,11 @@ export default function Leaderboard() {
   }, []);
 
   const canViewOtherBinders = currentUserPerms >= 20;
+  const canViewBestOfSite = currentUserPerms > 0;
 
   // Filter out the verified members list (Perm 30 and above)
   const verifiedPlayers = players.filter((player) => (player.perms || 0) >= 30);
 
-  // Helper calculation definitions for promotion/demotion steps
   function getPromoteTarget(currentPerms: number) {
     const idx = PERM_RANKS.indexOf(currentPerms);
     if (idx !== -1 && idx < PERM_RANKS.length - 1) {
@@ -73,16 +96,15 @@ export default function Leaderboard() {
     return null;
   }
 
-  // Hierarchy validation logic rules mapping
   function checkCanPromote(modPerms: number, playerPerms: number): boolean {
     const target = getPromoteTarget(playerPerms);
     if (target === null) return false;
 
-    if (modPerms >= 1000) return playerPerms < 200; // Owner promotes up to Admin
-    if (modPerms >= 200) return playerPerms < 100;  // Admin promotes up to Assistant Mod
-    if (modPerms >= 150) return playerPerms < 50;   // Senior Mod promotes up to Verified Seller
-    if (modPerms >= 110) return playerPerms < 40;   // Mod promotes up to Official Seller
-    if (modPerms >= 100) return playerPerms < 30;   // Assistant Mod promotes up to Verified Member
+    if (modPerms >= 1000) return playerPerms < 200;
+    if (modPerms >= 200) return playerPerms < 100;
+    if (modPerms >= 150) return playerPerms < 50;
+    if (modPerms >= 110) return playerPerms < 40;
+    if (modPerms >= 100) return playerPerms < 30;
     return false;
   }
 
@@ -94,17 +116,21 @@ export default function Leaderboard() {
     if (modPerms >= 200) return playerPerms < 200;
     if (modPerms >= 150) return playerPerms < 150;
     if (modPerms >= 110) return playerPerms < 110;
-    if (modPerms >= 100) return playerPerms <= 30;  // Assistant Mod demotes Verified Member and below
+    if (modPerms >= 100) return playerPerms <= 30;
     return false;
   }
 
-  // Mutation handler action invoking backend RPC database security function
-  async function handleRankChange(targetUserId: string, targetPermValue: number, actionType: "promote" | "demote") {
+  async function handleRankChange(
+    targetUserId: string,
+    targetPermValue: number,
+    actionType: "promote" | "demote"
+  ) {
     try {
       setActionLoadingId(targetUserId);
 
-      // Secure Runtime Check: Re-fetch authenticated user profile status directly from source
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         alert("Session unauthenticated or expired.");
         return;
@@ -117,32 +143,30 @@ export default function Leaderboard() {
         .single();
 
       const freshModPerms = verifiedProfile?.perms || 1;
-
-      // Find target baseline
-      const targetPlayer = players.find(p => p.id === targetUserId);
+      const targetPlayer = players.find((p) => p.id === targetUserId);
       if (!targetPlayer) return;
 
-      // Verify clearance against fresh, authoritative database value before hitting the server
-      const isAllowed = actionType === "promote"
-        ? checkCanPromote(freshModPerms, targetPlayer.perms || 0)
-        : checkCanDemote(freshModPerms, targetPlayer.perms || 0);
+      const isAllowed =
+        actionType === "promote"
+          ? checkCanPromote(freshModPerms, targetPlayer.perms || 0)
+          : checkCanDemote(freshModPerms, targetPlayer.perms || 0);
 
       if (!isAllowed) {
-        alert("Security Error: Action denied. Your current rank does not possess clearance for this operation.");
+        alert(
+          "Security Error: Action denied. Your current rank does not possess clearance for this operation."
+        );
         return;
       }
 
-      // Execute update securely via RPC stored function route
       const { error } = await supabase.rpc("update_user_rank", {
         target_user_id: targetUserId,
         target_perm: targetPermValue,
-        action_type: actionType
+        action_type: actionType,
       });
 
       if (error) {
         alert(`Database execution rejection: ${error.message}`);
       } else {
-        // Synchronize local component view state immediately
         await getLeaderboardAndUser();
       }
     } catch (err: any) {
@@ -153,7 +177,6 @@ export default function Leaderboard() {
     }
   }
 
-  // Common rendering template helper for matching rows cleanly
   const renderRow = (player: any, index: number, scopeKey: string) => {
     const pPerms = player.perms || 0;
     const nextRank = getPromoteTarget(pPerms);
@@ -167,7 +190,6 @@ export default function Leaderboard() {
         key={`${scopeKey}-${player.id || index}`}
         className="flex flex-col md:flex-row md:items-center justify-between border-b last:border-b-0 py-3.5 gap-3 text-lg"
       >
-        {/* Left Side: Standing and Username */}
         <div className="flex items-center flex-1 min-w-0">
           <div className="w-12 font-bold text-gray-700 text-center md:text-left shrink-0">
             {index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : `#${index + 1}`}
@@ -182,15 +204,15 @@ export default function Leaderboard() {
                 {player.display_name || "Anonymous Collector"}
               </Link>
             ) : (
-              <span className="text-gray-900 truncate">{player.display_name || "Anonymous Collector"}</span>
+              <span className="text-gray-900 truncate">
+                {player.display_name || "Anonymous Collector"}
+              </span>
             )}
             <UserBadge perms={pPerms} />
           </div>
         </div>
 
-        {/* Right Side: Mod Controls & Score */}
         <div className="flex items-center justify-between md:justify-end gap-6 shrink-0 pl-12 md:pl-0">
-          {/* Rank Modification Action Buttons */}
           {(showPromote || showDemote) && (
             <div className="flex items-center gap-1.5 bg-gray-50 p-1 rounded-lg border border-gray-100">
               {showPromote && (
@@ -214,7 +236,6 @@ export default function Leaderboard() {
             </div>
           )}
 
-          {/* User Score Standings */}
           <div className="font-black text-gray-900 tabular-nums text-right min-w-[70px]">
             {player.score ? player.score.toLocaleString() : "0"}
           </div>
@@ -237,7 +258,9 @@ export default function Leaderboard() {
       <div className="max-w-4xl mx-auto flex justify-between items-center">
         <div>
           <h1 className="text-4xl font-bold tracking-tight text-gray-900">Leaderboard</h1>
-          <p className="text-sm text-gray-500 mt-1">Collector tier ranks and administrative moderation logs</p>
+          <p className="text-sm text-gray-500 mt-1">
+            Collector tier ranks and administrative moderation logs
+          </p>
         </div>
 
         <Link
@@ -249,7 +272,47 @@ export default function Leaderboard() {
       </div>
 
       <div className="max-w-4xl mx-auto space-y-10">
-        
+        {/* 0. Featured Community Registry: Best_of_site */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-extrabold text-amber-800 tracking-wide uppercase text-sm">
+              🏆 Site Finest Registry
+            </h2>
+            <span className="bg-amber-100 text-amber-900 text-xs font-bold px-2 py-0.5 rounded-full">
+              {bestOfSiteCoins} Graded Coins
+            </span>
+          </div>
+
+          <div className="bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-50 rounded-xl shadow border-2 border-amber-300 p-4">
+            <div className="flex items-center justify-between gap-4 text-lg">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-12 text-center text-2xl shrink-0">👑</div>
+                <div className="flex flex-col min-w-0">
+                  {canViewBestOfSite ? (
+                    <Link
+                      href={`/my-coins?userId=${BEST_OF_SITE_ID}`}
+                      className="text-amber-900 font-extrabold hover:text-amber-700 hover:underline transition truncate"
+                    >
+                      {BEST_OF_SITE_ID}
+                    </Link>
+                  ) : (
+                    <span className="text-amber-900 font-extrabold truncate">
+                      {BEST_OF_SITE_ID}
+                    </span>
+                  )}
+                  <span className="text-xs text-amber-800/80 font-medium">
+                    Highest-graded community coins across the entire site
+                  </span>
+                </div>
+              </div>
+
+              <div className="font-black text-amber-950 tabular-nums text-right min-w-[70px]">
+                {bestOfSiteScore.toLocaleString()}
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* 1. Verified Members Leaderboard (Perm >= 30) */}
         <section className="space-y-3">
           <div className="flex items-center gap-2">
@@ -260,7 +323,7 @@ export default function Leaderboard() {
               Perm 30+
             </span>
           </div>
-          
+
           <div className="bg-white rounded-xl shadow border border-gray-200 p-4">
             {verifiedPlayers.length === 0 ? (
               <p className="text-gray-500 text-sm py-4 text-center italic">
@@ -277,7 +340,7 @@ export default function Leaderboard() {
           <h2 className="text-xl font-extrabold text-gray-800 tracking-wide uppercase text-sm">
             🌍 Global Standings (All Members)
           </h2>
-          
+
           <div className="bg-white rounded-xl shadow border border-gray-200 p-4">
             {players.length === 0 ? (
               <p className="text-gray-500 text-sm py-4 text-center italic">
@@ -288,7 +351,6 @@ export default function Leaderboard() {
             )}
           </div>
         </section>
-
       </div>
     </main>
   );

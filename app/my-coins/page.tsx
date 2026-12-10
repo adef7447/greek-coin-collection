@@ -6,6 +6,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { checkAchievements } from "../../lib/checkAchievements";
 import {
+  BEST_OF_SITE_ID,
+  getBestOfSiteCollection,
+} from "../../lib/bestOfSite";
+import {
   CatalogCoin,
   fetchAllCatalogCoins,
   getRarityTier,
@@ -174,13 +178,72 @@ function MyCoinsContent() {
 
   const timeoutRefs = useRef<{ [key: string]: NodeJS.Timeout }>({});
 
-  async function fetchMyCollection() {
+async function fetchMyCollection() {
     const {
       data: { user },
     } = await supabase.auth.getUser();
 
     if (!user) {
       router.push("/login");
+      return;
+    }
+
+    // Special virtual binder: Best_of_site (accessible to anyone with perms > 0)
+    if (targetUserId === BEST_OF_SITE_ID) {
+      const { data: viewerProfile } = await supabase
+        .from("profiles")
+        .select("perms")
+        .eq("id", user.id)
+        .single();
+
+      if ((viewerProfile?.perms ?? 0) <= 0) {
+        router.push("/leaderboard");
+        return;
+      }
+
+      setIsReadOnly(true);
+      setBinderOwnerName(BEST_OF_SITE_ID);
+
+      const [bestCollection, catalogData] = await Promise.all([
+        getBestOfSiteCollection(),
+        fetchAllCatalogCoins(),
+      ]);
+
+      setCatalogCoins(catalogData);
+
+      const normalizedBest = bestCollection.entries.map((entry) => ({
+        id: entry.photo.id,
+        condition: entry.evaluation.binderCondition,
+        damage: 0,
+        image1: entry.photo.obverse_url || "",
+        image2: entry.photo.reverse_url || "",
+        notes: `Owner: ${entry.photo.owner} | Grade: ${entry.evaluation.gradeLabel} (Score: ${entry.evaluation.gradeScore})`,
+        coins: entry.coin,
+      }));
+
+      normalizedBest.sort((a, b) => {
+        if (b.coins.year !== a.coins.year) return b.coins.year - a.coins.year;
+        if (a.coins.denomination !== b.coins.denomination) {
+          return a.coins.denomination - b.coins.denomination;
+        }
+        return a.coins.id - b.coins.id;
+      });
+
+      setUserCoins(normalizedBest);
+
+      const initialStates: typeof editStates = {};
+      const initialStatus: typeof saveStatus = {};
+      normalizedBest.forEach((item) => {
+        initialStates[item.id] = {
+          image1: item.image1,
+          image2: item.image2,
+          notes: item.notes,
+        };
+        initialStatus[item.id] = "Idle";
+      });
+      setEditStates(initialStates);
+      setSaveStatus(initialStatus);
+      setLoading(false);
       return;
     }
 
