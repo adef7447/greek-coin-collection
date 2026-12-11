@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ALBUM_BG_URL,
   AlbumPageData,
+  AlbumSortMode,
   BLOCK_TITLE_HEIGHT,
   buildAlbumPages,
   CatalogCoin,
@@ -28,7 +29,7 @@ export interface CoinAlbumProps {
   coverTitle?: string;
   /** Override background texture URL */
   backgroundUrl?: string;
-  /** Show rarity filter checkboxes above the album (default: true) */
+  /** Show the More Options panel toggle above the album (default: true) */
   showRarityFilter?: boolean;
   /** Show catalog default obverse/reverse images instead of user photos/black/magenta (default: false) */
   useCatalogPhotos?: boolean;
@@ -118,7 +119,7 @@ function AlbumPageView({
               })}
             </defs>
 
-            {/* Denomination block titles */}
+            {/* Block titles (Denomination or Year) */}
             {page.headings.map((h, i) => (
               <text
                 key={`heading-${i}`}
@@ -244,9 +245,18 @@ export default function CoinAlbum({
     externalCatalogCoins === undefined
   );
   const [spreadIndex, setSpreadIndex] = useState(0);
+
+  // More Options panel & filter/sort state
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [includedRarities, setIncludedRarities] = useState<
     Record<RarityTier, boolean>
   >(initialIncludedRarities);
+  const [startYearInput, setStartYearInput] = useState<string>("");
+  const [endYearInput, setEndYearInput] = useState<string>("");
+  const [minDenomInput, setMinDenomInput] = useState<string>("");
+  const [maxDenomInput, setMaxDenomInput] = useState<string>("");
+  const [sortBy, setSortBy] = useState<AlbumSortMode>("denomination");
+
   const [fullscreenCoin, setFullscreenCoin] =
     useState<FullscreenCoinState | null>(null);
 
@@ -291,16 +301,49 @@ export default function CoinAlbum({
 
   const activeCatalog = externalCatalogCoins ?? internalCatalog;
 
+  // Parse numeric constraints (empty or <= 0 means 0 / unconstrained)
+  const startYear = useMemo(() => {
+    const n = parseInt(startYearInput, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [startYearInput]);
+
+  const endYear = useMemo(() => {
+    const n = parseInt(endYearInput, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [endYearInput]);
+
+  const minDenom = useMemo(() => {
+    const n = parseFloat(minDenomInput);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [minDenomInput]);
+
+  const maxDenom = useMemo(() => {
+    const n = parseFloat(maxDenomInput);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [maxDenomInput]);
+
   const filteredCatalogCoins = useMemo(() => {
-    return activeCatalog.filter((c) => includedRarities[getRarityTier(c.rarity)]);
-  }, [activeCatalog, includedRarities]);
+    return activeCatalog.filter((c) => {
+      if (!includedRarities[getRarityTier(c.rarity)]) return false;
+
+      const y = Number(c.year);
+      if (startYear > 0 && y < startYear) return false;
+      if (endYear > 0 && y > endYear) return false;
+
+      const d = Number(c.denomination);
+      if (minDenom > 0 && d + 1e-9 < minDenom) return false;
+      if (maxDenom > 0 && d - 1e-9 > maxDenom) return false;
+
+      return true;
+    });
+  }, [activeCatalog, includedRarities, startYear, endYear, minDenom, maxDenom]);
 
   const albumPages = useMemo(
-    () => buildAlbumPages(filteredCatalogCoins),
-    [filteredCatalogCoins]
+    () => buildAlbumPages(filteredCatalogCoins, sortBy),
+    [filteredCatalogCoins, sortBy]
   );
 
-  // Clamp spreadIndex if rarity filters reduce page count
+  // Clamp spreadIndex if filters reduce page count
   useEffect(() => {
     if (spreadIndex > albumPages.length) {
       setSpreadIndex(albumPages.length);
@@ -429,24 +472,167 @@ export default function CoinAlbum({
 
   return (
     <div className="w-full">
-      {/* Rarity filter checkboxes above the album */}
+      {/* More Options Toggle & Expandable Panel */}
       {showRarityFilter && (
-        <div className="flex flex-wrap justify-center items-center gap-x-4 gap-y-2 mb-5 bg-white/90 border border-stone-300 rounded-md px-4 py-2.5 shadow-sm">
-          <span className="text-sm font-bold text-gray-800 mr-1">Include:</span>
-          {RARITY_OPTIONS.map((opt) => (
-            <label
-              key={opt.key}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none"
-            >
-              <input
-                type="checkbox"
-                checked={includedRarities[opt.key]}
-                onChange={() => toggleRarity(opt.key)}
-                className="w-4 h-4 accent-amber-900 cursor-pointer"
-              />
-              {opt.label}
-            </label>
-          ))}
+        <div className="mb-5 flex flex-col items-center">
+          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-white border border-stone-300 shadow-sm cursor-pointer select-none text-sm font-semibold text-gray-800 hover:bg-stone-50 transition">
+            <input
+              type="checkbox"
+              checked={moreOptionsOpen}
+              onChange={(e) => setMoreOptionsOpen(e.target.checked)}
+              className="w-4 h-4 accent-amber-900 cursor-pointer"
+            />
+            More Options
+          </label>
+
+          {moreOptionsOpen && (
+            <div className="mt-3 w-full bg-white/95 border border-stone-300 rounded-lg shadow-sm overflow-hidden">
+              <div className="p-4 space-y-4">
+                {/* 1. Rarity checkboxes */}
+                <div className="flex flex-wrap justify-center items-center gap-x-4 gap-y-2 pb-3 border-b border-stone-200">
+                  <span className="text-sm font-bold text-gray-800 mr-1">
+                    Include:
+                  </span>
+                  {RARITY_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.key}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includedRarities[opt.key]}
+                        onChange={() => toggleRarity(opt.key)}
+                        className="w-4 h-4 accent-amber-900 cursor-pointer"
+                      />
+                      {opt.label}
+                    </label>
+                  ))}
+                </div>
+
+                {/* 2. Year & Denomination Range Inputs */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pb-3 border-b border-stone-200">
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="album-start-year"
+                      className="text-xs font-bold text-gray-700 mb-1"
+                    >
+                      Start Year
+                    </label>
+                    <input
+                      id="album-start-year"
+                      type="number"
+                      step="1"
+                      min="0"
+                      placeholder="Any"
+                      value={startYearInput}
+                      onChange={(e) => setStartYearInput(e.target.value)}
+                      className="border border-stone-300 rounded px-2.5 py-1.5 text-sm bg-white text-gray-900 outline-none focus:ring-2 focus:ring-amber-700"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="album-end-year"
+                      className="text-xs font-bold text-gray-700 mb-1"
+                    >
+                      End Year
+                    </label>
+                    <input
+                      id="album-end-year"
+                      type="number"
+                      step="1"
+                      min="0"
+                      placeholder="Any"
+                      value={endYearInput}
+                      onChange={(e) => setEndYearInput(e.target.value)}
+                      className="border border-stone-300 rounded px-2.5 py-1.5 text-sm bg-white text-gray-900 outline-none focus:ring-2 focus:ring-amber-700"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="album-min-denom"
+                      className="text-xs font-bold text-gray-700 mb-1"
+                    >
+                      Min Denomination
+                    </label>
+                    <input
+                      id="album-min-denom"
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="Any"
+                      value={minDenomInput}
+                      onChange={(e) => setMinDenomInput(e.target.value)}
+                      className="border border-stone-300 rounded px-2.5 py-1.5 text-sm bg-white text-gray-900 outline-none focus:ring-2 focus:ring-amber-700"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="album-max-denom"
+                      className="text-xs font-bold text-gray-700 mb-1"
+                    >
+                      Max Denomination
+                    </label>
+                    <input
+                      id="album-max-denom"
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="Any"
+                      value={maxDenomInput}
+                      onChange={(e) => setMaxDenomInput(e.target.value)}
+                      className="border border-stone-300 rounded px-2.5 py-1.5 text-sm bg-white text-gray-900 outline-none focus:ring-2 focus:ring-amber-700"
+                    />
+                  </div>
+                </div>
+
+                {/* 3. Mutually exclusive Sort Mode */}
+                <div className="flex flex-wrap justify-center items-center gap-6">
+                  <span className="text-sm font-bold text-gray-800">
+                    Order By:
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="album-sort-mode"
+                      checked={sortBy === "denomination"}
+                      onChange={() => {
+                        setSortBy("denomination");
+                        setSpreadIndex(0);
+                      }}
+                      className="w-4 h-4 accent-amber-900 cursor-pointer"
+                    />
+                    Sort by Denomination
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="album-sort-mode"
+                      checked={sortBy === "date"}
+                      onChange={() => {
+                        setSortBy("date");
+                        setSpreadIndex(0);
+                      }}
+                      className="w-4 h-4 accent-amber-900 cursor-pointer"
+                    />
+                    Sort by Date
+                  </label>
+                </div>
+              </div>
+
+              {/* Bottom Collapse Arrow */}
+              <button
+                type="button"
+                onClick={() => setMoreOptionsOpen(false)}
+                aria-label="Collapse more options"
+                className="w-full py-1.5 bg-stone-100 hover:bg-stone-200 border-t border-stone-200 text-stone-700 text-xs font-bold flex items-center justify-center transition"
+              >
+                ▲
+              </button>
+            </div>
+          )}
         </div>
       )}
 

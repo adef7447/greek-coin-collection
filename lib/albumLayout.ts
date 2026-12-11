@@ -19,6 +19,8 @@ export const ALLOWED_DENOMINATIONS = [
   500, 1000, 2500, 5000, 10000, 20000,
 ];
 
+export type AlbumSortMode = "denomination" | "date";
+
 export type RarityTier =
   | "basic"
   | "common"
@@ -133,6 +135,13 @@ export function getDenominationTitle(d: number): string {
   if (d === 0.25) return "1/4 drachma";
   if (d === 1) return "1 drachma";
   return `${d} drachmai`;
+}
+
+// Remove the 3rd word (index 2, the date) from a coin name for Sort by Date hole labels
+function removeThirdWord(name: string): string {
+  const words = (name || "").trim().split(/\s+/);
+  if (words.length < 3) return (name || "").trim();
+  return words.filter((_, idx) => idx !== 2).join(" ");
 }
 
 // Fetch all rows from `coins` ordered deterministically past Supabase's 1,000-row cap
@@ -302,7 +311,10 @@ function finalizeAlbumPage(
 }
 
 // Compute the full set of album pages from the filtered catalog
-export function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
+export function buildAlbumPages(
+  catalogCoins: CatalogCoin[],
+  sortBy: AlbumSortMode = "denomination"
+): AlbumPageData[] {
   const pages: AlbumPageData[] = [];
   let currentElements: PageElement[] = [];
   let currentUsedH = 0;
@@ -315,6 +327,91 @@ export function buildAlbumPages(catalogCoins: CatalogCoin[]): AlbumPageData[] {
     }
   };
 
+  if (sortBy === "date") {
+    // Group eligible coins by year (ascending)
+    const coinsByYear = new Map<number, CatalogCoin[]>();
+    for (const coin of catalogCoins) {
+      const y = Number(coin.year);
+      if (!Number.isFinite(y)) continue;
+      if (!coinsByYear.has(y)) coinsByYear.set(y, []);
+      coinsByYear.get(y)!.push(coin);
+    }
+
+    const sortedYears = Array.from(coinsByYear.keys()).sort((a, b) => a - b);
+
+    for (const year of sortedYears) {
+      const coinsInYear = coinsByYear.get(year)!.sort((a, b) => {
+        const denomDiff = Number(a.denomination) - Number(b.denomination);
+        if (Math.abs(denomDiff) > 1e-6) return denomDiff;
+        return a.id - b.id;
+      });
+
+      const preparedCoins = coinsInYear.map((coin) => ({
+        coin,
+        diameter: parseCoinDiameter(coin.dimensions),
+        title: removeThirdWord(coin.name),
+      }));
+
+      const rows = packBlockIntoRows(preparedCoins);
+      if (rows.length === 0) continue;
+
+      const headingEl: PageElement = {
+        type: "heading",
+        text: String(year),
+        height: BLOCK_TITLE_HEIGHT,
+      };
+
+      // Calculate total minimum height of the entire year block
+      const rowsHeightSum = rows.reduce((sum, r) => sum + r.maxDiameter, 0);
+      const interRowGaps = Math.max(0, rows.length - 1) * MIN_HOLE_GAP;
+      const fullYearBlockHeight =
+        BLOCK_TITLE_HEIGHT + BLOCK_TITLE_CLEARANCE + rowsHeightSum + interRowGaps;
+
+      // Keep the entire year on one page: start a new page if the full year won't fit
+      if (
+        currentElements.length > 0 &&
+        currentUsedH + BLOCK_TITLE_CLEARANCE + fullYearBlockHeight > USABLE_H
+      ) {
+        flushPage();
+      }
+
+      if (currentElements.length > 0) {
+        currentUsedH += BLOCK_TITLE_CLEARANCE;
+      }
+      currentElements.push(headingEl);
+      currentUsedH += BLOCK_TITLE_HEIGHT;
+
+      for (const row of rows) {
+        const rowEl: PageElement = { type: "row", row, height: row.maxDiameter };
+        const gapBefore =
+          currentElements.length > 0
+            ? getMinGapBetween(currentElements[currentElements.length - 1], rowEl)
+            : 0;
+
+        // Safety fallback only if a single year itself exceeds an entire page
+        if (
+          currentElements.length > 0 &&
+          currentUsedH + gapBefore + rowEl.height > USABLE_H
+        ) {
+          flushPage();
+        }
+
+        if (currentElements.length > 0) {
+          currentUsedH += getMinGapBetween(
+            currentElements[currentElements.length - 1],
+            rowEl
+          );
+        }
+        currentElements.push(rowEl);
+        currentUsedH += rowEl.height;
+      }
+    }
+
+    flushPage();
+    return pages;
+  }
+
+  // Default: Sort by Denomination
   for (const denom of ALLOWED_DENOMINATIONS) {
     const coinsInDenom = catalogCoins
       .filter((c) => Math.abs(Number(c.denomination) - denom) < 1e-6)
