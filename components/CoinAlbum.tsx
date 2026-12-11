@@ -3,12 +3,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ALBUM_BG_URL,
+  AlbumCoinSlot,
   AlbumPageData,
   AlbumSortMode,
   BLOCK_TITLE_HEIGHT,
   buildAlbumPages,
   CatalogCoin,
+  CIRCULATION_OPTIONS,
+  CirculationType,
   COIN_TITLE_HEIGHT,
+  DEFAULT_INCLUDED_CIRCULATIONS,
   DEFAULT_INCLUDED_RARITIES,
   fetchAllCatalogCoins,
   getRarityTier,
@@ -23,9 +27,9 @@ import {
 export interface CoinAlbumProps {
   /** Pass pre-fetched catalog coins, or omit to let CoinAlbum fetch them automatically */
   catalogCoins?: CatalogCoin[];
-  /** Map of coin.id -> user's custom image1/image2 URLs */
+  /** Map of coin.id -> user's custom image1/image2 URLs and optional grade score */
   ownedMap?: Map<number, OwnedCoinPhotos>;
-  /** Cover text on Page 0 (default: "Greek Coin Date Set") */
+  /** Cover text on Page 0 (auto-switches between "Greek Coin Date Set" and "Greek Coin Type Set" if omitted) */
   coverTitle?: string;
   /** Override background texture URL */
   backgroundUrl?: string;
@@ -35,6 +39,8 @@ export interface CoinAlbumProps {
   useCatalogPhotos?: boolean;
   /** Override initial rarity checkboxes */
   initialIncludedRarities?: Record<RarityTier, boolean>;
+  /** Override initial circulation checkboxes */
+  initialIncludedCirculations?: Record<CirculationType, boolean>;
   /** Change this value (e.g. targetUserId) to reset back to Page 0 */
   resetKey?: string | number | null;
 }
@@ -45,6 +51,46 @@ interface FullscreenCoinState {
   side: "front" | "back";
   status: "photo" | "magenta" | "black";
   photoUrl?: string;
+}
+
+// Pick the highest-scored owned coin with a photo for a slot (supports multi-coin Type Set holes)
+function resolveOwnedForSlot(
+  slot: AlbumCoinSlot,
+  ownedMap: Map<number, OwnedCoinPhotos>
+): { owned?: OwnedCoinPhotos; winningCoinId: number } {
+  let bestWithPhoto: { owned: OwnedCoinPhotos; coinId: number; score: number } | null =
+    null;
+  let bestWithoutPhoto: { owned: OwnedCoinPhotos; coinId: number; score: number } | null =
+    null;
+
+  for (const id of slot.coinIds) {
+    const owned = ownedMap.get(id);
+    if (!owned) continue;
+
+    const score = owned.score ?? 0;
+    const hasPhoto = Boolean(owned.image1.trim() || owned.image2.trim());
+
+    if (hasPhoto) {
+      if (!bestWithPhoto || score > bestWithPhoto.score) {
+        bestWithPhoto = { owned, coinId: id, score };
+      }
+    } else {
+      if (!bestWithoutPhoto || score > bestWithoutPhoto.score) {
+        bestWithoutPhoto = { owned, coinId: id, score };
+      }
+    }
+  }
+
+  if (bestWithPhoto) {
+    return { owned: bestWithPhoto.owned, winningCoinId: bestWithPhoto.coinId };
+  }
+  if (bestWithoutPhoto) {
+    return {
+      owned: bestWithoutPhoto.owned,
+      winningCoinId: bestWithoutPhoto.coinId,
+    };
+  }
+  return { owned: undefined, winningCoinId: slot.coinId };
 }
 
 function AlbumPageView({
@@ -145,6 +191,7 @@ function AlbumPageView({
 
               let status: "photo" | "magenta" | "black";
               let photoUrl = "";
+              let displayCoinName = slot.coinName;
 
               if (useCatalogPhotos) {
                 photoUrl = (
@@ -152,7 +199,12 @@ function AlbumPageView({
                 ).trim();
                 status = photoUrl ? "photo" : "magenta";
               } else {
-                const owned = ownedMap.get(slot.coinId);
+                const { owned, winningCoinId } = resolveOwnedForSlot(
+                  slot,
+                  ownedMap
+                );
+                displayCoinName =
+                  slot.coinNamesById[winningCoinId] || slot.coinName;
                 photoUrl = owned
                   ? (side === "back" ? owned.image2 : owned.image1).trim()
                   : "";
@@ -163,7 +215,7 @@ function AlbumPageView({
                 if (!onCoinClick) return;
                 onCoinClick({
                   title: slot.title,
-                  coinName: slot.coinName,
+                  coinName: displayCoinName,
                   side,
                   status,
                   photoUrl: status === "photo" ? photoUrl : undefined,
@@ -233,11 +285,12 @@ const EMPTY_OWNED_MAP = new Map<number, OwnedCoinPhotos>();
 export default function CoinAlbum({
   catalogCoins: externalCatalogCoins,
   ownedMap = EMPTY_OWNED_MAP,
-  coverTitle = "Greek Coin Date Set",
+  coverTitle,
   backgroundUrl = ALBUM_BG_URL,
   showRarityFilter = true,
   useCatalogPhotos = false,
   initialIncludedRarities = DEFAULT_INCLUDED_RARITIES,
+  initialIncludedCirculations = DEFAULT_INCLUDED_CIRCULATIONS,
   resetKey,
 }: CoinAlbumProps) {
   const [internalCatalog, setInternalCatalog] = useState<CatalogCoin[]>([]);
@@ -251,6 +304,9 @@ export default function CoinAlbum({
   const [includedRarities, setIncludedRarities] = useState<
     Record<RarityTier, boolean>
   >(initialIncludedRarities);
+  const [includedCirculations, setIncludedCirculations] = useState<
+    Record<CirculationType, boolean>
+  >(initialIncludedCirculations);
   const [startYearInput, setStartYearInput] = useState<string>("");
   const [endYearInput, setEndYearInput] = useState<string>("");
   const [minDenomInput, setMinDenomInput] = useState<string>("");
@@ -326,6 +382,9 @@ export default function CoinAlbum({
     return activeCatalog.filter((c) => {
       if (!includedRarities[getRarityTier(c.rarity)]) return false;
 
+      const circ = Number(c.circulation ?? 1) as CirculationType;
+      if (circ >= 1 && circ <= 4 && !includedCirculations[circ]) return false;
+
       const y = Number(c.year);
       if (startYear > 0 && y < startYear) return false;
       if (endYear > 0 && y > endYear) return false;
@@ -336,7 +395,15 @@ export default function CoinAlbum({
 
       return true;
     });
-  }, [activeCatalog, includedRarities, startYear, endYear, minDenom, maxDenom]);
+  }, [
+    activeCatalog,
+    includedRarities,
+    includedCirculations,
+    startYear,
+    endYear,
+    minDenom,
+    maxDenom,
+  ]);
 
   const albumPages = useMemo(
     () => buildAlbumPages(filteredCatalogCoins, sortBy),
@@ -458,6 +525,10 @@ export default function CoinAlbum({
     setIncludedRarities((prev) => ({ ...prev, [tier]: !prev[tier] }));
   };
 
+  const toggleCirculation = (circ: CirculationType) => {
+    setIncludedCirculations((prev) => ({ ...prev, [circ]: !prev[circ] }));
+  };
+
   if (loadingCatalog) {
     return (
       <div className="bg-white p-10 rounded shadow text-center font-semibold text-gray-600">
@@ -465,6 +536,9 @@ export default function CoinAlbum({
       </div>
     );
   }
+
+  const effectiveCoverTitle =
+    coverTitle ?? (sortBy === "type" ? "Greek Coin Type Set" : "Greek Coin Date Set");
 
   const maxSpreadIndex = albumPages.length;
   const hasPrevSpread = spreadIndex > 0;
@@ -509,7 +583,28 @@ export default function CoinAlbum({
                   ))}
                 </div>
 
-                {/* 2. Year & Denomination Range Inputs */}
+                {/* 2. Circulation category checkboxes */}
+                <div className="flex flex-wrap justify-center items-center gap-x-5 gap-y-2 pb-3 border-b border-stone-200">
+                  <span className="text-sm font-bold text-gray-800 mr-1">
+                    Issue Type:
+                  </span>
+                  {CIRCULATION_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.key}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includedCirculations[opt.key]}
+                        onChange={() => toggleCirculation(opt.key)}
+                        className="w-4 h-4 accent-amber-900 cursor-pointer"
+                      />
+                      {opt.label}
+                    </label>
+                  ))}
+                </div>
+
+                {/* 3. Year & Denomination Range Inputs */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pb-3 border-b border-stone-200">
                   <div className="flex flex-col">
                     <label
@@ -588,7 +683,7 @@ export default function CoinAlbum({
                   </div>
                 </div>
 
-                {/* 3. Mutually exclusive Sort Mode */}
+                {/* 4. Mutually exclusive Sort Mode */}
                 <div className="flex flex-wrap justify-center items-center gap-6">
                   <span className="text-sm font-bold text-gray-800">
                     Order By:
@@ -618,6 +713,19 @@ export default function CoinAlbum({
                       className="w-4 h-4 accent-amber-900 cursor-pointer"
                     />
                     Sort by Date
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-800 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="album-sort-mode"
+                      checked={sortBy === "type"}
+                      onChange={() => {
+                        setSortBy("type");
+                        setSpreadIndex(0);
+                      }}
+                      className="w-4 h-4 accent-amber-900 cursor-pointer"
+                    />
+                    Type Set
                   </label>
                 </div>
               </div>
@@ -659,7 +767,7 @@ export default function CoinAlbum({
             <AlbumPageView
               kind="cover"
               ownedMap={ownedMap}
-              coverTitle={coverTitle}
+              coverTitle={effectiveCoverTitle}
               backgroundUrl={backgroundUrl}
               useCatalogPhotos={useCatalogPhotos}
             />
@@ -669,7 +777,7 @@ export default function CoinAlbum({
               page={albumPages[spreadIndex - 1]}
               side="back"
               ownedMap={ownedMap}
-              coverTitle={coverTitle}
+              coverTitle={effectiveCoverTitle}
               backgroundUrl={backgroundUrl}
               useCatalogPhotos={useCatalogPhotos}
               onCoinClick={handleAlbumCoinClick}
@@ -692,7 +800,7 @@ export default function CoinAlbum({
               page={albumPages[spreadIndex]}
               side="front"
               ownedMap={ownedMap}
-              coverTitle={coverTitle}
+              coverTitle={effectiveCoverTitle}
               backgroundUrl={backgroundUrl}
               useCatalogPhotos={useCatalogPhotos}
               onCoinClick={handleAlbumCoinClick}
@@ -701,7 +809,7 @@ export default function CoinAlbum({
             <AlbumPageView
               kind="blank"
               ownedMap={ownedMap}
-              coverTitle={coverTitle}
+              coverTitle={effectiveCoverTitle}
               backgroundUrl={backgroundUrl}
               useCatalogPhotos={useCatalogPhotos}
             />

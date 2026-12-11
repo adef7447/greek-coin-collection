@@ -19,7 +19,23 @@ export const ALLOWED_DENOMINATIONS = [
   500, 1000, 2500, 5000, 10000, 20000,
 ];
 
-export type AlbumSortMode = "denomination" | "date";
+export type AlbumSortMode = "denomination" | "date" | "type";
+
+export type CirculationType = 1 | 2 | 3 | 4;
+
+export const CIRCULATION_OPTIONS: { key: CirculationType; label: string }[] = [
+  { key: 1, label: "Circulation" },
+  { key: 2, label: "Circulating Commemoratives" },
+  { key: 3, label: "Non-Circulation" },
+  { key: 4, label: "Patterns" },
+];
+
+export const DEFAULT_INCLUDED_CIRCULATIONS: Record<CirculationType, boolean> = {
+  1: true,
+  2: true,
+  3: true,
+  4: false,
+};
 
 export type RarityTier =
   | "basic"
@@ -60,6 +76,8 @@ export interface CatalogCoin {
   denomination: number;
   dimensions: number | string | null;
   rarity: number | null;
+  type?: number | null;
+  circulation?: number | null;
   obverse_url?: string | null;
   reverse_url?: string | null;
 }
@@ -67,10 +85,15 @@ export interface CatalogCoin {
 export interface OwnedCoinPhotos {
   image1: string;
   image2: string;
+  /** Grade score used to pick the best photo when multiple coins belong to one Type Set hole */
+  score?: number;
 }
 
 export interface AlbumCoinSlot {
   coinId: number;
+  /** All catalog coin IDs represented by this hole (1 item in Date/Denom modes, 1+ in Type Set) */
+  coinIds: number[];
+  coinNamesById: Record<number, string>;
   coinName: string;
   cx: number; // center x in mm (front orientation)
   cy: number; // center y in mm
@@ -91,8 +114,16 @@ export interface AlbumPageData {
   slots: AlbumCoinSlot[];
 }
 
+interface PackedItem {
+  coin: CatalogCoin;
+  coinIds: number[];
+  coinNamesById: Record<number, string>;
+  diameter: number;
+  title: string;
+}
+
 interface PackedRow {
-  coins: { coin: CatalogCoin; diameter: number; title: string }[];
+  coins: PackedItem[];
   maxDiameter: number;
 }
 
@@ -110,6 +141,65 @@ export function getRarityTier(rarity: number | null | undefined): RarityTier {
   if (r >= 20) return "uncommon";
   if (r >= 10) return "common";
   return "basic";
+}
+
+// Score an individual user's binder coin using the same 1..30 ladder & capped damage penalty formula as Best_of_site
+const BINDER_CONDITION_TO_LADDER: Record<number, number> = {
+  0: 0,  // Ungraded
+  1: 1,  // P
+  2: 2,  // FR
+  3: 3,  // AG
+  4: 4,  // G
+  5: 6,  // VG
+  6: 8,  // F
+  7: 11, // VF
+  8: 15, // XF
+  9: 17, // AU
+  10: 20, // LU
+  11: 23, // MU
+  12: 25, // BU
+  13: 27, // HU
+};
+
+export function computeUserCoinGradeScore(
+  condition: number | null | undefined,
+  damage: number | string | null | undefined
+): number {
+  let score = BINDER_CONDITION_TO_LADDER[Number(condition ?? 0)] ?? 1;
+
+  if (damage !== null && damage !== undefined) {
+    const sigStr = String(damage).padStart(5, "0");
+    const damagedVal = Number(sigStr[0]);
+    const bentVal = Number(sigStr[1]);
+    const cleanedVal = Number(sigStr[2]);
+    const envVal = Number(sigStr[3]);
+    const holedVal = Number(sigStr[4]);
+
+    const negatives: number[] = [];
+    if (damagedVal === 1) negatives.push(5);
+    else if (damagedVal === 2) negatives.push(5.5);
+
+    if (bentVal === 1) negatives.push(2);
+    else if (bentVal === 2) negatives.push(2.5);
+
+    if (cleanedVal === 1) negatives.push(2);
+    else if (cleanedVal === 2) negatives.push(3);
+
+    if (envVal === 1) negatives.push(3);
+    else if (envVal === 2) negatives.push(4);
+
+    if (holedVal === 1) negatives.push(5);
+    else if (holedVal === 2) negatives.push(5.5);
+
+    if (negatives.length > 0) {
+      negatives.sort((a, b) => b - a);
+      const highest = negatives[0];
+      const othersSum = negatives.slice(1).reduce((sum, n) => sum + n, 0);
+      score -= Math.min(6.5, highest + othersSum * 0.2);
+    }
+  }
+
+  return Number((score + 100).toFixed(2));
 }
 
 // Parse coin diameter in mm; falls back to 5mm if missing or invalid
@@ -144,6 +234,12 @@ function removeThirdWord(name: string): string {
   return words.filter((_, idx) => idx !== 2).join(" ");
 }
 
+// Remove the first 2 words (denomination) from a coin name
+function removeFirstTwoWords(name: string, fallback: string): string {
+  const words = (name || "").trim().split(/\s+/);
+  return words.length > 2 ? words.slice(2).join(" ") : (name || "").trim() || fallback;
+}
+
 // Fetch all rows from `coins` ordered deterministically past Supabase's 1,000-row cap
 export async function fetchAllCatalogCoins(): Promise<CatalogCoin[]> {
   const allCoins: CatalogCoin[] = [];
@@ -153,7 +249,9 @@ export async function fetchAllCatalogCoins(): Promise<CatalogCoin[]> {
   while (true) {
     const { data, error } = await supabase
       .from("coins")
-      .select("id, name, year, denomination, dimensions, rarity, obverse_url, reverse_url")
+      .select(
+        "id, name, year, denomination, dimensions, rarity, type, circulation, obverse_url, reverse_url"
+      )
       .order("id", { ascending: true })
       .range(from, from + chunkSize - 1);
 
@@ -179,14 +277,12 @@ function getMinGapBetween(prev: PageElement, next: PageElement): number {
   return MIN_HOLE_GAP;
 }
 
-function packBlockIntoRows(
-  items: { coin: CatalogCoin; diameter: number; title: string }[]
-): PackedRow[] {
+function packBlockIntoRows(items: PackedItem[]): PackedRow[] {
   const rows: PackedRow[] = [];
   let idx = 0;
 
   while (idx < items.length) {
-    const current: typeof items = [];
+    const current: PackedItem[] = [];
     let sumDiameters = 0;
 
     while (idx < items.length) {
@@ -274,6 +370,8 @@ function finalizeAlbumPage(
         const item = row.coins[0];
         slots.push({
           coinId: item.coin.id,
+          coinIds: item.coinIds,
+          coinNamesById: item.coinNamesById,
           coinName: item.coin.name,
           cx: PAGE_W / 2,
           cy: centerY,
@@ -291,6 +389,8 @@ function finalizeAlbumPage(
           const cx = cursorX + item.diameter / 2;
           slots.push({
             coinId: item.coin.id,
+            coinIds: item.coinIds,
+            coinNamesById: item.coinNamesById,
             coinName: item.coin.name,
             cx,
             cy: centerY,
@@ -327,122 +427,11 @@ export function buildAlbumPages(
     }
   };
 
-  if (sortBy === "date") {
-    // Group eligible coins by year (ascending)
-    const coinsByYear = new Map<number, CatalogCoin[]>();
-    for (const coin of catalogCoins) {
-      const y = Number(coin.year);
-      if (!Number.isFinite(y)) continue;
-      if (!coinsByYear.has(y)) coinsByYear.set(y, []);
-      coinsByYear.get(y)!.push(coin);
-    }
+  // Helper to lay out a denomination block (shared by Denomination and Type Set modes)
+  const appendDenominationBlock = (denom: number, preparedItems: PackedItem[]) => {
+    const rows = packBlockIntoRows(preparedItems);
+    if (rows.length === 0) return;
 
-    const sortedYears = Array.from(coinsByYear.keys()).sort((a, b) => a - b);
-
-    for (const year of sortedYears) {
-      const coinsInYear = coinsByYear.get(year)!.sort((a, b) => {
-        const denomDiff = Number(a.denomination) - Number(b.denomination);
-        if (Math.abs(denomDiff) > 1e-6) return denomDiff;
-        return a.id - b.id;
-      });
-
-      const preparedCoins = coinsInYear.map((coin) => ({
-        coin,
-        diameter: parseCoinDiameter(coin.dimensions),
-        title: removeThirdWord(coin.name),
-      }));
-
-      const rows = packBlockIntoRows(preparedCoins);
-      if (rows.length === 0) continue;
-
-      const headingEl: PageElement = {
-        type: "heading",
-        text: String(year),
-        height: BLOCK_TITLE_HEIGHT,
-      };
-
-      // Calculate total minimum height of the entire year block
-      const rowsHeightSum = rows.reduce((sum, r) => sum + r.maxDiameter, 0);
-      const interRowGaps = Math.max(0, rows.length - 1) * MIN_HOLE_GAP;
-      const fullYearBlockHeight =
-        BLOCK_TITLE_HEIGHT + BLOCK_TITLE_CLEARANCE + rowsHeightSum + interRowGaps;
-
-      // Keep the entire year on one page: start a new page if the full year won't fit
-      if (
-        currentElements.length > 0 &&
-        currentUsedH + BLOCK_TITLE_CLEARANCE + fullYearBlockHeight > USABLE_H
-      ) {
-        flushPage();
-      }
-
-      if (currentElements.length > 0) {
-        currentUsedH += BLOCK_TITLE_CLEARANCE;
-      }
-      currentElements.push(headingEl);
-      currentUsedH += BLOCK_TITLE_HEIGHT;
-
-      for (const row of rows) {
-        const rowEl: PageElement = { type: "row", row, height: row.maxDiameter };
-        const gapBefore =
-          currentElements.length > 0
-            ? getMinGapBetween(currentElements[currentElements.length - 1], rowEl)
-            : 0;
-
-        // Safety fallback only if a single year itself exceeds an entire page
-        if (
-          currentElements.length > 0 &&
-          currentUsedH + gapBefore + rowEl.height > USABLE_H
-        ) {
-          flushPage();
-        }
-
-        if (currentElements.length > 0) {
-          currentUsedH += getMinGapBetween(
-            currentElements[currentElements.length - 1],
-            rowEl
-          );
-        }
-        currentElements.push(rowEl);
-        currentUsedH += rowEl.height;
-      }
-    }
-
-    flushPage();
-    return pages;
-  }
-
-  // Default: Sort by Denomination
-  for (const denom of ALLOWED_DENOMINATIONS) {
-    const coinsInDenom = catalogCoins
-      .filter((c) => Math.abs(Number(c.denomination) - denom) < 1e-6)
-      .sort((a, b) => {
-        if (a.year !== b.year) return a.year - b.year;
-        return a.id - b.id;
-      });
-
-    if (coinsInDenom.length === 0) continue;
-
-    // Assign individual coin titles (trim first 2 words if consecutive coins share a year)
-    const preparedCoins = coinsInDenom.map((coin, idx) => {
-      const sameAsPrev = idx > 0 && coinsInDenom[idx - 1].year === coin.year;
-      const sameAsNext =
-        idx < coinsInDenom.length - 1 && coinsInDenom[idx + 1].year === coin.year;
-
-      let title = String(coin.year);
-      if (sameAsPrev || sameAsNext) {
-        const words = (coin.name || "").trim().split(/\s+/);
-        title =
-          words.length > 2 ? words.slice(2).join(" ") : coin.name || String(coin.year);
-      }
-
-      return {
-        coin,
-        diameter: parseCoinDiameter(coin.dimensions),
-        title,
-      };
-    });
-
-    const rows = packBlockIntoRows(preparedCoins);
     const headingEl: PageElement = {
       type: "heading",
       text: getDenominationTitle(denom),
@@ -496,6 +485,210 @@ export function buildAlbumPages(
       currentElements.push(rowEl);
       currentUsedH += rowEl.height;
     }
+  };
+
+  if (sortBy === "date") {
+    const coinsByYear = new Map<number, CatalogCoin[]>();
+    for (const coin of catalogCoins) {
+      const y = Number(coin.year);
+      if (!Number.isFinite(y)) continue;
+      if (!coinsByYear.has(y)) coinsByYear.set(y, []);
+      coinsByYear.get(y)!.push(coin);
+    }
+
+    const sortedYears = Array.from(coinsByYear.keys()).sort((a, b) => a - b);
+
+    for (const year of sortedYears) {
+      const coinsInYear = coinsByYear.get(year)!.sort((a, b) => {
+        const denomDiff = Number(a.denomination) - Number(b.denomination);
+        if (Math.abs(denomDiff) > 1e-6) return denomDiff;
+        return a.id - b.id;
+      });
+
+      const preparedCoins: PackedItem[] = coinsInYear.map((coin) => ({
+        coin,
+        coinIds: [coin.id],
+        coinNamesById: { [coin.id]: coin.name },
+        diameter: parseCoinDiameter(coin.dimensions),
+        title: removeThirdWord(coin.name),
+      }));
+
+      const rows = packBlockIntoRows(preparedCoins);
+      if (rows.length === 0) continue;
+
+      const headingEl: PageElement = {
+        type: "heading",
+        text: String(year),
+        height: BLOCK_TITLE_HEIGHT,
+      };
+
+      const rowsHeightSum = rows.reduce((sum, r) => sum + r.maxDiameter, 0);
+      const interRowGaps = Math.max(0, rows.length - 1) * MIN_HOLE_GAP;
+      const fullYearBlockHeight =
+        BLOCK_TITLE_HEIGHT + BLOCK_TITLE_CLEARANCE + rowsHeightSum + interRowGaps;
+
+      if (
+        currentElements.length > 0 &&
+        currentUsedH + BLOCK_TITLE_CLEARANCE + fullYearBlockHeight > USABLE_H
+      ) {
+        flushPage();
+      }
+
+      if (currentElements.length > 0) {
+        currentUsedH += BLOCK_TITLE_CLEARANCE;
+      }
+      currentElements.push(headingEl);
+      currentUsedH += BLOCK_TITLE_HEIGHT;
+
+      for (const row of rows) {
+        const rowEl: PageElement = { type: "row", row, height: row.maxDiameter };
+        const gapBefore =
+          currentElements.length > 0
+            ? getMinGapBetween(currentElements[currentElements.length - 1], rowEl)
+            : 0;
+
+        if (
+          currentElements.length > 0 &&
+          currentUsedH + gapBefore + rowEl.height > USABLE_H
+        ) {
+          flushPage();
+        }
+
+        if (currentElements.length > 0) {
+          currentUsedH += getMinGapBetween(
+            currentElements[currentElements.length - 1],
+            rowEl
+          );
+        }
+        currentElements.push(rowEl);
+        currentUsedH += rowEl.height;
+      }
+    }
+
+    flushPage();
+    return pages;
+  }
+
+  if (sortBy === "type") {
+    for (const denom of ALLOWED_DENOMINATIONS) {
+      const coinsInDenom = catalogCoins.filter(
+        (c) => Math.abs(Number(c.denomination) - denom) < 1e-6
+      );
+      if (coinsInDenom.length === 0) continue;
+
+      // Group coins in this denomination by `type`
+      const groupsByType = new Map<number, CatalogCoin[]>();
+      for (const coin of coinsInDenom) {
+        const typeNum = Number(coin.type ?? 0);
+        if (!groupsByType.has(typeNum)) groupsByType.set(typeNum, []);
+        groupsByType.get(typeNum)!.push(coin);
+      }
+
+      const sortedTypeNums = Array.from(groupsByType.keys()).sort((a, b) => a - b);
+
+      const typeSummaries = sortedTypeNums.map((typeNum) => {
+        const members = groupsByType.get(typeNum)!.sort((a, b) => {
+          if (a.year !== b.year) return a.year - b.year;
+          return a.id - b.id;
+        });
+        const years = members.map((m) => Number(m.year));
+        const minYear = Math.min(...years);
+        const maxYear = Math.max(...years);
+        const repCoin = members[0];
+        const diameter = Math.max(
+          ...members.map((m) => parseCoinDiameter(m.dimensions))
+        );
+        const coinIds = members.map((m) => m.id);
+        const coinNamesById: Record<number, string> = {};
+        members.forEach((m) => {
+          coinNamesById[m.id] = m.name;
+        });
+
+        return {
+          typeNum,
+          members,
+          repCoin,
+          minYear,
+          maxYear,
+          isRange: minYear !== maxYear,
+          diameter,
+          coinIds,
+          coinNamesById,
+        };
+      });
+
+      const preparedTypeItems: PackedItem[] = typeSummaries.map((group) => {
+        let title: string;
+
+        // Special case: coin id = 4 (1 Phoenix 1828)
+        if (group.coinIds.includes(4)) {
+          title = "Phoenix";
+        } else if (group.isRange) {
+          // Date ranges always display their range
+          title = `${group.minYear}-${group.maxYear}`;
+        } else {
+          // Single-year type: if another type in this denomination shares this year (single or range),
+          // display the coin name without its first 2 words
+          const y = group.minYear;
+          const sharesYear = typeSummaries.some(
+            (other) =>
+              other.typeNum !== group.typeNum &&
+              other.minYear <= y &&
+              y <= other.maxYear
+          );
+
+          title = sharesYear
+            ? removeFirstTwoWords(group.repCoin.name, String(y))
+            : String(y);
+        }
+
+        return {
+          coin: group.repCoin,
+          coinIds: group.coinIds,
+          coinNamesById: group.coinNamesById,
+          diameter: group.diameter,
+          title,
+        };
+      });
+
+      appendDenominationBlock(denom, preparedTypeItems);
+    }
+
+    flushPage();
+    return pages;
+  }
+
+  // Default: Sort by Denomination
+  for (const denom of ALLOWED_DENOMINATIONS) {
+    const coinsInDenom = catalogCoins
+      .filter((c) => Math.abs(Number(c.denomination) - denom) < 1e-6)
+      .sort((a, b) => {
+        if (a.year !== b.year) return a.year - b.year;
+        return a.id - b.id;
+      });
+
+    if (coinsInDenom.length === 0) continue;
+
+    const preparedCoins: PackedItem[] = coinsInDenom.map((coin, idx) => {
+      const sameAsPrev = idx > 0 && coinsInDenom[idx - 1].year === coin.year;
+      const sameAsNext =
+        idx < coinsInDenom.length - 1 && coinsInDenom[idx + 1].year === coin.year;
+
+      let title = String(coin.year);
+      if (sameAsPrev || sameAsNext) {
+        title = removeFirstTwoWords(coin.name, String(coin.year));
+      }
+
+      return {
+        coin,
+        coinIds: [coin.id],
+        coinNamesById: { [coin.id]: coin.name },
+        diameter: parseCoinDiameter(coin.dimensions),
+        title,
+      };
+    });
+
+    appendDenominationBlock(denom, preparedCoins);
   }
 
   flushPage();

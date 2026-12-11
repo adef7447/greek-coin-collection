@@ -11,6 +11,7 @@ import {
 } from "../../lib/bestOfSite";
 import {
   CatalogCoin,
+  computeUserCoinGradeScore,
   fetchAllCatalogCoins,
   getRarityTier,
   OwnedCoinPhotos,
@@ -179,7 +180,7 @@ function MyCoinsContent() {
 
   const timeoutRefs = useRef<{ [key: string]: NodeJS.Timeout }>({});
 
-async function fetchMyCollection() {
+  async function fetchMyCollection() {
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -216,6 +217,7 @@ async function fetchMyCollection() {
         id: entry.photo.id,
         condition: entry.evaluation.binderCondition,
         damage: 0,
+        gradeScore: entry.evaluation.gradeScore,
         image1: entry.photo.obverse_url || "",
         image2: entry.photo.reverse_url || "",
         notes: `Owner: ${entry.photo.owner} | Grade: ${entry.evaluation.gradeLabel} (Score: ${entry.evaluation.gradeScore})`,
@@ -430,16 +432,31 @@ async function fetchMyCollection() {
     if (endPage > maxPages) setEndPage(maxPages);
   }, [userCoins.length, itemsPerPage, startPage, endPage]);
 
-  // Map coin.id -> user's live image1/image2 values for CoinAlbum
+  // Map coin.id -> user's live image1/image2 values & grade score for CoinAlbum
   const ownedCoinMap = useMemo(() => {
     const map = new Map<number, OwnedCoinPhotos>();
     userCoins.forEach((uc) => {
-      if (uc.coins?.id != null) {
-        const live = editStates[uc.id];
-        map.set(uc.coins.id, {
-          image1: live?.image1 ?? uc.image1 ?? "",
-          image2: live?.image2 ?? uc.image2 ?? "",
-        });
+      if (uc.coins?.id == null) return;
+      const live = editStates[uc.id];
+      const image1 = live?.image1 ?? uc.image1 ?? "";
+      const image2 = live?.image2 ?? uc.image2 ?? "";
+      const score =
+        typeof uc.gradeScore === "number"
+          ? uc.gradeScore
+          : computeUserCoinGradeScore(uc.condition, uc.damage);
+
+      const existing = map.get(uc.coins.id);
+      const candidateHasPhoto = Boolean(image1.trim() || image2.trim());
+      const existingHasPhoto = existing
+        ? Boolean(existing.image1.trim() || existing.image2.trim())
+        : false;
+
+      if (
+        !existing ||
+        (candidateHasPhoto && !existingHasPhoto) ||
+        (candidateHasPhoto === existingHasPhoto && score > (existing.score ?? 0))
+      ) {
+        map.set(uc.coins.id, { image1, image2, score });
       }
     });
     return map;
