@@ -617,6 +617,13 @@ export default function Home() {
           Grading Assistant →
         </Link>
       </div>
+      <Link
+  href={isGuest ? "/login" : "/profile"}
+  onClick={handleProtectedNav}
+  className="text-blue-600 font-semibold underline hover:text-blue-800"
+>
+  Profile
+</Link>
 
       {/* Country Selector & Collector Cards View Toggle */}
       <div className="flex flex-wrap justify-center items-center gap-4 mb-6">
