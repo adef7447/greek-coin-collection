@@ -561,7 +561,7 @@ export default function Home() {
         )}
       </div>
 
-      {/* Navigation Matrix Links */}
+{/* Navigation Matrix Links */}
       <div className="flex flex-col gap-3 mb-6 bg-white p-4 rounded shadow border">
         <div className="flex flex-wrap gap-4">
           <Link
@@ -584,15 +584,22 @@ export default function Home() {
           >
             Achievements
           </Link>
+          <Link
+            href={isGuest ? "/login" : "/profile"}
+            onClick={handleProtectedNav}
+            className="text-blue-600 font-semibold underline hover:text-blue-800"
+          >
+            Profile
+          </Link>
         </div>
 
         <div className="flex flex-wrap gap-4 pt-1 border-t border-gray-100">
           <Link
             href={isGuest ? "/login" : "/recommendations"}
             onClick={handleProtectedNav}
-            className="text-green-600 font-semibold underline hover:text-green-800"
+            className="text-blue-600 font-semibold underline hover:text-blue-800"
           >
-            Recommendations ★
+            Recommendations
           </Link>
           <Link
             href="/info"
@@ -607,23 +614,15 @@ export default function Home() {
           >
             Buy/Sell
           </Link>
+          <Link
+            href={isGuest ? "/login" : "/grading"}
+            onClick={handleProtectedNav}
+            className="text-blue-600 font-semibold underline hover:text-blue-800"
+          >
+            Grading Assistant
+          </Link>
         </div>
-
-        <Link
-          href={isGuest ? "/login" : "/grading"}
-          onClick={handleProtectedNav}
-          className="text-blue-600 font-semibold underline hover:text-blue-800 w-fit"
-        >
-          Grading Assistant →
-        </Link>
       </div>
-      <Link
-  href={isGuest ? "/login" : "/profile"}
-  onClick={handleProtectedNav}
-  className="text-blue-600 font-semibold underline hover:text-blue-800"
->
-  Profile
-</Link>
 
       {/* Country Selector & Collector Cards View Toggle */}
       <div className="flex flex-wrap justify-center items-center gap-4 mb-6">
