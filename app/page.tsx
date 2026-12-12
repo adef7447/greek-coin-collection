@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
 import {
@@ -17,20 +17,19 @@ import {
   useCoinAddedBanner,
 } from "../components/CoinAddedBanner";
 
-// Define the historical era ranges
-const ERA_RANGES = [
-  { label: "1828-1831", min: 1828, max: 1831 },
-  { label: "1832-1845", min: 1832, max: 1845 },
-  { label: "1846-1857", min: 1846, max: 1857 },
-  { label: "1868-1884", min: 1868, max: 1884 },
-  { label: "1893-1922", min: 1893, max: 1922 },
-  { label: "1926-1940", min: 1926, max: 1940 },
-  { label: "1954-1965", min: 1954, max: 1965 },
-  { label: "1966-1973", min: 1966, max: 1973 },
-  { label: "1974-1979", min: 1974, max: 1979 },
-  { label: "1980-1989", min: 1980, max: 1989 },
-  { label: "1990-2000", min: 1990, max: 2000 },
-];
+const DEFAULT_COUNTRY_ID = 1; // Greece
+const TARGET_COINS_PER_PAGE = 50;
+
+interface CountryOption {
+  id: number;
+  name: string;
+}
+
+interface CoinPage {
+  pageNumber: number;
+  label: string;
+  coins: any[];
+}
 
 type RarityTier =
   | "basic"
@@ -124,6 +123,68 @@ function getRarityTier(rarity: number | null | undefined): RarityTier {
   return "basic";
 }
 
+// Divide coins into date-boundary pages:
+// Sort by year -> denomination -> id, check the 50th remaining coin's year,
+// and end the page on the previous existing year.
+function buildDatePages(
+  coinsList: any[],
+  targetSize = TARGET_COINS_PER_PAGE
+): CoinPage[] {
+  if (coinsList.length === 0) return [];
+
+  const sorted = [...coinsList].sort((a, b) => {
+    const yearDiff = Number(a.year) - Number(b.year);
+    if (yearDiff !== 0) return yearDiff;
+    const denomDiff = Number(a.denomination) - Number(b.denomination);
+    if (Math.abs(denomDiff) > 1e-6) return denomDiff;
+    return Number(a.id) - Number(b.id);
+  });
+
+  const pages: CoinPage[] = [];
+  let cursor = 0;
+
+  while (cursor < sorted.length) {
+    const remainingCount = sorted.length - cursor;
+    let sliceEnd: number;
+
+    if (remainingCount <= targetSize) {
+      sliceEnd = sorted.length;
+    } else {
+      const fiftiethYear = Number(sorted[cursor + targetSize - 1].year);
+
+      let cut = cursor;
+      while (cut < sorted.length && Number(sorted[cut].year) < fiftiethYear) {
+        cut++;
+      }
+
+      // Edge case: 50+ coins all share the exact same year -> keep that year together
+      if (cut === cursor) {
+        while (cut < sorted.length && Number(sorted[cut].year) === fiftiethYear) {
+          cut++;
+        }
+      }
+
+      sliceEnd = cut;
+    }
+
+    const pageCoins = sorted.slice(cursor, sliceEnd);
+    const firstYear = pageCoins[0].year;
+    const lastYear = pageCoins[pageCoins.length - 1].year;
+    const label =
+      firstYear === lastYear ? `${firstYear}` : `${firstYear}-${lastYear}`;
+
+    pages.push({
+      pageNumber: pages.length + 1,
+      label,
+      coins: pageCoins,
+    });
+
+    cursor = sliceEnd;
+  }
+
+  return pages;
+}
+
 interface CoinFormState {
   condition: number;
   detailsGrade: boolean;
@@ -146,7 +207,11 @@ const DEFAULT_COIN_FORM: CoinFormState = {
 
 export default function Home() {
   const router = useRouter();
+  const [countries, setCountries] = useState<CountryOption[]>([]);
+  const [selectedCountryId, setSelectedCountryId] =
+    useState<number>(DEFAULT_COUNTRY_ID);
   const [coins, setCoins] = useState<any[]>([]);
+  const [coinsLoading, setCoinsLoading] = useState(true);
   const [isGuest, setIsGuest] = useState(false);
   const [userDisplayName, setUserDisplayName] = useState("");
   const [userScore, setUserScore] = useState(0);
@@ -159,10 +224,8 @@ export default function Home() {
   // Collector Cards View toggle (off by default)
   const [collectorCardsView, setCollectorCardsView] = useState(false);
 
-  // Era filter state
-  const [selectedRange, setSelectedRange] = useState<string>("All");
+  // Dynamic date-chunked page state
   const [page, setPage] = useState(1);
-  const coinsPerPage = 42;
 
   // Per-coin form state keyed by coin.id
   const [coinForms, setCoinForms] = useState<Record<number, CoinFormState>>({});
@@ -191,23 +254,14 @@ export default function Home() {
     return 1;
   }
 
-  const filteredCoins = coins.filter((coin) => {
-    if (selectedRange === "All") return true;
-    const targetRange = ERA_RANGES.find((r) => r.label === selectedRange);
-    if (!targetRange) return true;
-    return coin.year >= targetRange.min && coin.year <= targetRange.max;
-  });
+  const coinPages = useMemo(() => buildDatePages(coins), [coins]);
+  const currentPageData = coinPages[page - 1] ?? coinPages[0] ?? null;
+  const displayedCoins = currentPageData ? currentPageData.coins : [];
 
-  const totalPages = Math.ceil(filteredCoins.length / coinsPerPage);
-  const displayedCoins = filteredCoins.slice(
-    (page - 1) * coinsPerPage,
-    page * coinsPerPage
-  );
-
-  function handleRangeSelect(rangeLabel: string) {
-    setSelectedRange(rangeLabel);
-    setPage(1);
-  }
+  const selectedCountryName = useMemo(() => {
+    const match = countries.find((c) => c.id === selectedCountryId);
+    return match ? match.name : "Greece";
+  }, [countries, selectedCountryId]);
 
   async function logout() {
     sessionStorage.removeItem("guestMode");
@@ -217,19 +271,58 @@ export default function Home() {
     router.push("/login");
   }
 
-  async function getCoins() {
+  async function fetchCountries() {
     const { data, error } = await supabase
-      .from("coins")
-      .select("*")
-      .order("year", { ascending: true })
-      .order("denomination", { ascending: true })
-      .order("coin_id", { ascending: true });
+      .from("countries")
+      .select("id, name")
+      .gt("id", 0)
+      .order("id", { ascending: true });
 
     if (error) {
-      console.log(error);
-    } else {
-      setCoins(data || []);
+      console.error("Error fetching countries:", error);
+      return;
     }
+
+    const list = (data || []) as CountryOption[];
+    setCountries(list);
+
+    // Default to Greece (id = 1) if present, otherwise first available country
+    if (list.length > 0 && !list.some((c) => c.id === DEFAULT_COUNTRY_ID)) {
+      const greece = list.find((c) => c.name.toLowerCase() === "greece");
+      setSelectedCountryId(greece ? greece.id : list[0].id);
+    }
+  }
+
+  async function getCoinsForCountry(countryId: number) {
+    setCoinsLoading(true);
+    const allCoins: any[] = [];
+    const chunkSize = 1000;
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from("coins")
+        .select("*")
+        .eq("country_id", countryId)
+        .order("year", { ascending: true })
+        .order("denomination", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + chunkSize - 1);
+
+      if (error) {
+        console.log(error);
+        break;
+      }
+
+      if (!data || data.length === 0) break;
+
+      allCoins.push(...data);
+      if (data.length < chunkSize) break;
+      from += chunkSize;
+    }
+
+    setCoins(allCoins);
+    setCoinsLoading(false);
   }
 
   async function addToCollection(coin: any) {
@@ -241,7 +334,9 @@ export default function Home() {
     // Immediately cancel any currently playing banner sequence
     cancelBanner();
 
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
     if (!user) {
       router.push("/login");
@@ -250,7 +345,9 @@ export default function Home() {
 
     const form = getCoinForm(coin.id);
     const damage = form.detailsGrade
-      ? Number(`${form.damaged}${form.bent}${form.cleaned}${form.environmental}${form.holed}`)
+      ? Number(
+          `${form.damaged}${form.bent}${form.cleaned}${form.environmental}${form.holed}`
+        )
       : 0;
     const scoreToAdd = getScoreFromRarity(coin.rarity);
 
@@ -260,16 +357,14 @@ export default function Home() {
       getCatalogTotals(),
     ]);
 
-    const { error } = await supabase
-      .from("user_coins")
-      .insert([
-        {
-          user_id: user.id,
-          coin_id: coin.id,
-          condition: form.condition,
-          damage: damage,
-        },
-      ]);
+    const { error } = await supabase.from("user_coins").insert([
+      {
+        user_id: user.id,
+        coin_id: coin.id,
+        condition: form.condition,
+        damage: damage,
+      },
+    ]);
 
     if (error) {
       alert(error.message);
@@ -325,11 +420,14 @@ export default function Home() {
     });
   }
 
+  // Initial auth & countries load
   useEffect(() => {
-    getCoins();
+    fetchCountries();
 
     async function checkUserAndRedirect() {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
       if (!user) {
         const guestFlag = sessionStorage.getItem("guestMode") === "true";
@@ -361,10 +459,23 @@ export default function Home() {
     checkUserAndRedirect();
   }, [router]);
 
+  // Refetch coins and reset to page 1 whenever selected country changes
+  useEffect(() => {
+    setPage(1);
+    getCoinsForCountry(selectedCountryId);
+  }, [selectedCountryId]);
+
   const handleProtectedNav = (e: React.MouseEvent) => {
     if (isGuest) {
       e.preventDefault();
       router.push("/login");
+    }
+  };
+
+  const handlePageChange = (nextPage: number, scrollTop = false) => {
+    setPage(nextPage);
+    if (scrollTop) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
 
@@ -376,38 +487,30 @@ export default function Home() {
     );
   }
 
-  const CategoryFilters = () => (
-    <div className="flex flex-wrap gap-2 mb-6 p-4 bg-white rounded shadow border">
-      <span className="font-bold text-gray-700 self-center mr-2">Filter Eras:</span>
-      <button
-        onClick={() => handleRangeSelect("All")}
-        className={`px-3 py-1.5 rounded text-sm font-semibold transition border ${
-          selectedRange === "All"
-            ? "bg-blue-600 text-white border-blue-600"
-            : "bg-gray-100 hover:bg-gray-200 text-gray-800 border-gray-300"
-        }`}
-      >
-        All Coins ({coins.length})
-      </button>
-      {ERA_RANGES.map((range) => {
-        const count = coins.filter((c) => c.year >= range.min && c.year <= range.max).length;
+  const PageSelector = ({ scrollTop = false }: { scrollTop?: boolean }) => {
+    if (coinPages.length === 0) return null;
 
-        return (
+    return (
+      <div className="flex flex-wrap gap-2 mb-6 p-4 bg-white rounded shadow border items-center">
+        <span className="font-bold text-gray-700 mr-2">
+          Pages ({coins.length} coins):
+        </span>
+        {coinPages.map((p) => (
           <button
-            key={range.label}
-            onClick={() => handleRangeSelect(range.label)}
+            key={p.pageNumber}
+            onClick={() => handlePageChange(p.pageNumber, scrollTop)}
             className={`px-3 py-1.5 rounded text-sm font-semibold transition border ${
-              selectedRange === range.label
+              page === p.pageNumber
                 ? "bg-blue-600 text-white border-blue-600"
                 : "bg-gray-100 hover:bg-gray-200 text-gray-800 border-gray-300"
             }`}
           >
-            {range.label} ({count})
+            {p.label} ({p.coins.length})
           </button>
-        );
-      })}
-    </div>
-  );
+        ))}
+      </div>
+    );
+  };
 
   return (
     <main className="min-h-screen p-8 bg-blue-50 text-black">
@@ -416,7 +519,9 @@ export default function Home() {
 
       <div className="flex justify-between items-start mb-6">
         <div>
-          <h1 className="text-4xl font-bold mb-2">Greek Coin Collection</h1>
+          <h1 className="text-4xl font-bold mb-2">
+            {selectedCountryName} Coin Collection
+          </h1>
           {isGuest ? (
             <p className="text-lg text-gray-700">
               Browsing as <span className="font-bold">Guest</span>
@@ -513,8 +618,33 @@ export default function Home() {
         </Link>
       </div>
 
-      {/* Collector Cards View checkbox */}
-      <div className="flex justify-center mb-6">
+      {/* Country Selector & Collector Cards View Toggle */}
+      <div className="flex flex-wrap justify-center items-center gap-4 mb-6">
+        <div className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-white border border-blue-200 shadow-sm">
+          <label
+            htmlFor="country-select"
+            className="text-sm font-semibold text-blue-900"
+          >
+            Country:
+          </label>
+          <select
+            id="country-select"
+            value={selectedCountryId}
+            onChange={(e) => setSelectedCountryId(Number(e.target.value))}
+            className="border border-blue-200 rounded px-2.5 py-1 text-sm font-semibold bg-blue-50 text-blue-950 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+          >
+            {countries.length === 0 ? (
+              <option value={DEFAULT_COUNTRY_ID}>Greece</option>
+            ) : (
+              countries.map((country) => (
+                <option key={country.id} value={country.id}>
+                  {country.name}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
         <label className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-white border border-blue-200 shadow-sm cursor-pointer select-none text-sm font-semibold text-blue-900 hover:bg-blue-50 transition">
           <input
             type="checkbox"
@@ -526,12 +656,16 @@ export default function Home() {
         </label>
       </div>
 
-      {/* TOP CATEGORY FILTERS */}
-      <CategoryFilters />
+      {/* TOP DYNAMIC DATE-BOUNDARY PAGE SELECTOR */}
+      <PageSelector />
 
-      {displayedCoins.length === 0 ? (
+      {coinsLoading ? (
+        <div className="bg-white p-12 text-center rounded shadow border text-gray-600 font-semibold">
+          Loading {selectedCountryName} coins...
+        </div>
+      ) : displayedCoins.length === 0 ? (
         <div className="bg-white p-12 text-center rounded shadow border text-gray-500">
-          No coins found in the database for the year range: <strong>{selectedRange}</strong>
+          No coins found in the database for <strong>{selectedCountryName}</strong>.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -590,7 +724,9 @@ export default function Home() {
                 <p>Denomination: {coin.denomination}</p>
                 <p>Metal: {coin.metal}</p>
 
-                {coin.ruling_authority && <p>Ruling Authority: {coin.ruling_authority}</p>}
+                {coin.ruling_authority && (
+                  <p>Ruling Authority: {coin.ruling_authority}</p>
+                )}
                 {coin.fineness > 0 && <p>Fineness: {coin.fineness}</p>}
                 <p>Mintage: {coin.mintage}</p>
 
@@ -669,7 +805,9 @@ export default function Home() {
                           className="border p-1 w-full bg-white text-black rounded"
                           value={form.damaged}
                           onChange={(e) =>
-                            updateCoinForm(coin.id, { damaged: Number(e.target.value) })
+                            updateCoinForm(coin.id, {
+                              damaged: Number(e.target.value),
+                            })
                           }
                         >
                           <option value={0}>None</option>
@@ -684,7 +822,9 @@ export default function Home() {
                           className="border p-1 w-full bg-white text-black rounded"
                           value={form.bent}
                           onChange={(e) =>
-                            updateCoinForm(coin.id, { bent: Number(e.target.value) })
+                            updateCoinForm(coin.id, {
+                              bent: Number(e.target.value),
+                            })
                           }
                         >
                           <option value={0}>None</option>
@@ -699,7 +839,9 @@ export default function Home() {
                           className="border p-1 w-full bg-white text-black rounded"
                           value={form.cleaned}
                           onChange={(e) =>
-                            updateCoinForm(coin.id, { cleaned: Number(e.target.value) })
+                            updateCoinForm(coin.id, {
+                              cleaned: Number(e.target.value),
+                            })
                           }
                         >
                           <option value={0}>None</option>
@@ -709,7 +851,9 @@ export default function Home() {
                       </div>
 
                       <div>
-                        <label className="block text-sm font-semibold">Environmental Damage</label>
+                        <label className="block text-sm font-semibold">
+                          Environmental Damage
+                        </label>
                         <select
                           className="border p-1 w-full bg-white text-black rounded"
                           value={form.environmental}
@@ -731,7 +875,9 @@ export default function Home() {
                           className="border p-1 w-full bg-white text-black rounded"
                           value={form.holed}
                           onChange={(e) =>
-                            updateCoinForm(coin.id, { holed: Number(e.target.value) })
+                            updateCoinForm(coin.id, {
+                              holed: Number(e.target.value),
+                            })
                           }
                         >
                           <option value={0}>None</option>
@@ -755,26 +901,9 @@ export default function Home() {
         </div>
       )}
 
-      {/* PAGINATION BUTTONS */}
-      {totalPages > 1 && (
-        <div className="flex flex-wrap justify-center gap-2 mt-8">
-          {Array.from({ length: totalPages }, (_, i) => (
-            <button
-              key={i + 1}
-              onClick={() => setPage(i + 1)}
-              className={`px-4 py-2 rounded border ${
-                page === i + 1 ? "bg-blue-600 text-white border-blue-600" : "bg-white text-black"
-              }`}
-            >
-              {i + 1}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* BOTTOM CATEGORY FILTERS */}
+      {/* BOTTOM DYNAMIC DATE-BOUNDARY PAGE SELECTOR */}
       <div className="mt-8 border-t pt-8">
-        <CategoryFilters />
+        <PageSelector scrollTop />
       </div>
     </main>
   );
