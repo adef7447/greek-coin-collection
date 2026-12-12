@@ -27,6 +27,7 @@ interface SellerSettingsState {
   seller_local_meetup_location: string;
   seller_ship_store_pickup: boolean;
   seller_store_address: string;
+  seller_accept_credit: boolean;
   seller_accept_eurc_sol: boolean;
   seller_sol_address: string;
   seller_accept_eurc_eth: boolean;
@@ -64,6 +65,7 @@ const DEFAULT_SELLER_SETTINGS: SellerSettingsState = {
   seller_local_meetup_location: "",
   seller_ship_store_pickup: false,
   seller_store_address: "",
+  seller_accept_credit: false,
   seller_accept_eurc_sol: false,
   seller_sol_address: "",
   seller_accept_eurc_eth: false,
@@ -151,7 +153,7 @@ export default function ProfilePage() {
       if (profile) {
         setDisplayName(profile.display_name || "Collector");
         setScore(Number(profile.score ?? 0));
-        setGraderElo(Number(profile.grader_elo ?? profile.elo ?? 0));
+        setGraderElo(Number(profile.grader_weight ?? 0));
         setPerms(Number(profile.perms ?? 1));
         setCredit(Number(profile.credit ?? 0));
 
@@ -182,6 +184,7 @@ export default function ProfilePage() {
             profile.seller_local_meetup_location || "",
           seller_ship_store_pickup: Boolean(profile.seller_ship_store_pickup),
           seller_store_address: profile.seller_store_address || "",
+          seller_accept_credit: Boolean(profile.seller_accept_credit),
           seller_accept_eurc_sol: Boolean(profile.seller_accept_eurc_sol),
           seller_sol_address: profile.seller_sol_address || "",
           seller_accept_eurc_eth: Boolean(profile.seller_accept_eurc_eth),
@@ -254,7 +257,9 @@ export default function ProfilePage() {
       .eq("id", userId);
 
     if (profileError) {
-      setEmailStatus(`Auth updated, but profile save failed: ${profileError.message}`);
+      setEmailStatus(
+        `Auth updated, but profile save failed: ${profileError.message}`
+      );
     } else {
       setCurrentEmail(trimmed);
       setEmailStatus(
@@ -350,6 +355,7 @@ export default function ProfilePage() {
           sellerSettings.seller_local_meetup_location.trim(),
         seller_ship_store_pickup: sellerSettings.seller_ship_store_pickup,
         seller_store_address: sellerSettings.seller_store_address.trim(),
+        seller_accept_credit: sellerSettings.seller_accept_credit,
         seller_accept_eurc_sol: sellerSettings.seller_accept_eurc_sol,
         seller_sol_address: sellerSettings.seller_sol_address.trim(),
         seller_accept_eurc_eth: sellerSettings.seller_accept_eurc_eth,
@@ -583,7 +589,7 @@ export default function ProfilePage() {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. Athens center, Kallithea, Thessaloniki..."
+                      placeholder="e.g. Athens center, Glyfada, Thessaloniki..."
                       value={buyerSettings.buyer_local_pickup_location}
                       onChange={(e) =>
                         setBuyerSettings((p) => ({
@@ -939,7 +945,25 @@ export default function ProfilePage() {
                   In which way will you be accepting money from buyers?
                 </h3>
 
-                {/* 1. EURC Solana */}
+                {/* 1. Credit */}
+                <div className="p-3 rounded bg-green-50/60 border border-green-200">
+                  <label className="flex items-center gap-2 text-sm font-semibold text-green-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sellerSettings.seller_accept_credit}
+                      onChange={(e) =>
+                        setSellerSettings((p) => ({
+                          ...p,
+                          seller_accept_credit: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 accent-green-600"
+                    />
+                    1. Credit (fee 0.50€) (Recommended)
+                  </label>
+                </div>
+
+                {/* 2. EURC Solana */}
                 <div className="space-y-2 p-3 rounded bg-green-50/60 border border-green-200">
                   <label className="flex items-center gap-2 text-sm font-semibold text-green-950 cursor-pointer">
                     <input
@@ -953,7 +977,7 @@ export default function ProfilePage() {
                       }
                       className="w-4 h-4 accent-green-600"
                     />
-                    1. Insured EURC (Solana) (Recommended) — 1€ flat fee (you
+                    2. Insured EURC (Solana) (Recommended) — 1€ flat fee (you
                     will receive the money after the order is completed)
                   </label>
                   <div className="pl-6">
@@ -975,7 +999,7 @@ export default function ProfilePage() {
                   </div>
                 </div>
 
-                {/* 2. EURC Ethereum */}
+                {/* 3. EURC Ethereum */}
                 <div className="space-y-2 p-3 rounded bg-green-50/60 border border-green-200">
                   <label className="flex items-center gap-2 text-sm font-semibold text-green-950 cursor-pointer">
                     <input
@@ -989,7 +1013,7 @@ export default function ProfilePage() {
                       }
                       className="w-4 h-4 accent-green-600"
                     />
-                    2. Insured EURC (Ethereum) (Recommended) — 2€ + 2% fee (you
+                    3. Insured EURC (Ethereum) (Recommended) — 2€ + 2% fee (you
                     will receive the money after the order is completed)
                   </label>
                   <div className="pl-6">
@@ -1011,7 +1035,7 @@ export default function ProfilePage() {
                   </div>
                 </div>
 
-                {/* 3. Cash */}
+                {/* 4. Cash */}
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1024,10 +1048,10 @@ export default function ProfilePage() {
                     }
                     className="w-4 h-4 accent-blue-600"
                   />
-                  3. Cash
+                  4. Cash
                 </label>
 
-                {/* 4. IBAN */}
+                {/* 5. IBAN */}
                 <div className="space-y-2">
                   <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer">
                     <input
@@ -1041,7 +1065,7 @@ export default function ProfilePage() {
                       }
                       className="w-4 h-4 accent-blue-600"
                     />
-                    4. IBAN
+                    5. IBAN
                   </label>
                   <div className="pl-6">
                     <label className="block text-xs text-gray-600 mb-1">
@@ -1063,7 +1087,7 @@ export default function ProfilePage() {
                   </div>
                 </div>
 
-                {/* 5. IRIS */}
+                {/* 6. IRIS */}
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1076,10 +1100,10 @@ export default function ProfilePage() {
                     }
                     className="w-4 h-4 accent-blue-600"
                   />
-                  5. IRIS
+                  6. IRIS
                 </label>
 
-                {/* 6. Card in store */}
+                {/* 7. Card in store */}
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1092,7 +1116,7 @@ export default function ProfilePage() {
                     }
                     className="w-4 h-4 accent-blue-600"
                   />
-                  6. With card in my store
+                  7. With card in my store
                 </label>
               </div>
 
@@ -1195,6 +1219,43 @@ export default function ProfilePage() {
             </div>
           )}
         </div>
+
+        {/* Disclaimers (Outside Seller Settings) */}
+        <div className="space-y-3">
+          <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-sm text-amber-950">
+            <strong>Tax & Legal Notice:</strong> It is the responsibility of
+            the buyer and seller to collect the appropriate VAT and file the
+            appropriate receipts and documents. Our site is just to help the
+            buyer and the seller find one another.
+          </div>
+
+          <div className="p-4 rounded-lg bg-blue-100/70 border border-blue-300 text-sm text-blue-950">
+            <strong>Credit Withdrawal Fees:</strong> Withdrawing your credit
+            will have the same small fee as the seller charge (1€ for EURC (SOL)
+            and 2€ + 2% for EURC (ETH)).
+          </div>
+        </div>
+
+        {/* Support Footer */}
+        <footer className="text-center text-sm text-gray-700 pt-4 border-t border-blue-200">
+          For any problem and support, email me at{" "}
+          <a
+            href="mailto:adefcoins@gmail.com"
+            className="text-blue-700 font-semibold underline hover:text-blue-900"
+          >
+            adefcoins@gmail.com
+          </a>{" "}
+          or{" "}
+          <a
+            href="https://discord.gg/GxA8eyWkuF"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-indigo-700 font-semibold underline hover:text-indigo-900"
+          >
+            join our Discord server
+          </a>
+          .
+        </footer>
       </div>
     </main>
   );
