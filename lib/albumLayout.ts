@@ -78,6 +78,7 @@ export interface CatalogCoin {
   rarity: number | null;
   type?: number | null;
   circulation?: number | null;
+  country_id?: number | null;
   obverse_url?: string | null;
   reverse_url?: string | null;
 }
@@ -247,10 +248,10 @@ export async function fetchAllCatalogCoins(): Promise<CatalogCoin[]> {
   let from = 0;
 
   while (true) {
-    const { data, error } = await supabase
+const { data, error } = await supabase
       .from("coins")
       .select(
-        "id, name, year, denomination, dimensions, rarity, type, circulation, obverse_url, reverse_url"
+        "id, name, year, denomination, dimensions, rarity, type, circulation, country_id, obverse_url, reverse_url"
       )
       .order("id", { ascending: true })
       .range(from, from + chunkSize - 1);

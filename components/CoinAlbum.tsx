@@ -29,7 +29,9 @@ export interface CoinAlbumProps {
   catalogCoins?: CatalogCoin[];
   /** Map of coin.id -> user's custom image1/image2 URLs and optional grade score */
   ownedMap?: Map<number, OwnedCoinPhotos>;
-  /** Cover text on Page 0 (auto-switches between "Greek Coin Date Set" and "Greek Coin Type Set" if omitted) */
+  /** Country name displayed on line 1 of Page 0 (default: "Greece") */
+  countryName?: string;
+  /** Optional custom cover text (supports "\n" for line breaks; overrides countryName + Date/Type Set) */
   coverTitle?: string;
   /** Override background texture URL */
   backgroundUrl?: string;
@@ -41,7 +43,7 @@ export interface CoinAlbumProps {
   initialIncludedRarities?: Record<RarityTier, boolean>;
   /** Override initial circulation checkboxes */
   initialIncludedCirculations?: Record<CirculationType, boolean>;
-  /** Change this value (e.g. targetUserId) to reset back to Page 0 */
+  /** Change this value (e.g. targetUserId or countryId) to reset back to Page 0 */
   resetKey?: string | number | null;
 }
 
@@ -112,6 +114,11 @@ function AlbumPageView({
   useCatalogPhotos: boolean;
   onCoinClick?: (coin: FullscreenCoinState) => void;
 }) {
+  const coverLines = coverTitle.split("\n");
+  const coverLineHeight = 14;
+  const coverStartY =
+    PAGE_H / 2 - ((coverLines.length - 1) * coverLineHeight) / 2;
+
   return (
     <div className="relative w-full aspect-[183/250] overflow-hidden bg-stone-200 select-none">
       <svg
@@ -129,11 +136,11 @@ function AlbumPageView({
           preserveAspectRatio="none"
         />
 
-        {/* Cover page (Page 0) */}
+        {/* Cover page (Page 0) — multi-line centered title */}
         {kind === "cover" && (
           <text
             x={PAGE_W / 2}
-            y={PAGE_H / 2}
+            y={coverStartY}
             textAnchor="middle"
             dominantBaseline="middle"
             fontSize="10"
@@ -143,7 +150,15 @@ function AlbumPageView({
             strokeWidth="0.6"
             paintOrder="stroke"
           >
-            {coverTitle}
+            {coverLines.map((line, idx) => (
+              <tspan
+                key={idx}
+                x={PAGE_W / 2}
+                dy={idx === 0 ? 0 : coverLineHeight}
+              >
+                {line}
+              </tspan>
+            ))}
           </text>
         )}
 
@@ -285,6 +300,7 @@ const EMPTY_OWNED_MAP = new Map<number, OwnedCoinPhotos>();
 export default function CoinAlbum({
   catalogCoins: externalCatalogCoins,
   ownedMap = EMPTY_OWNED_MAP,
+  countryName = "Greece",
   coverTitle,
   backgroundUrl = ALBUM_BG_URL,
   showRarityFilter = true,
@@ -538,7 +554,7 @@ export default function CoinAlbum({
   }
 
   const effectiveCoverTitle =
-    coverTitle ?? (sortBy === "type" ? "Greek Coin Type Set" : "Greek Coin Date Set");
+    coverTitle ?? `${countryName}\n${sortBy === "type" ? "Type Set" : "Date Set"}`;
 
   const maxSpreadIndex = albumPages.length;
   const hasPrevSpread = spreadIndex > 0;

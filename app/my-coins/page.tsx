@@ -19,9 +19,15 @@ import {
 } from "../../lib/albumLayout";
 import CoinAlbum from "../../components/CoinAlbum";
 
+const DEFAULT_COUNTRY_ID = 1; // Greece
 const PAGE_SIZE_OPTIONS = [1, 3, 9, 15, 30, 60, 120, 240, 360, 480];
 const MAX_VISIBLE_PAGES = 21;
 const HALF_WINDOW = 10;
+
+interface CountryOption {
+  id: number;
+  name: string;
+}
 
 interface CollectorCardTheme {
   cardStyle: React.CSSProperties;
@@ -158,6 +164,9 @@ function MyCoinsContent() {
   const targetUserId = searchParams.get("userId");
 
   const [loading, setLoading] = useState(true);
+  const [countries, setCountries] = useState<CountryOption[]>([]);
+  const [selectedCountryId, setSelectedCountryId] =
+    useState<number>(DEFAULT_COUNTRY_ID);
   const [userCoins, setUserCoins] = useState<any[]>([]);
   const [catalogCoins, setCatalogCoins] = useState<CatalogCoin[]>([]);
   const [binderOwnerName, setBinderOwnerName] = useState("");
@@ -179,6 +188,27 @@ function MyCoinsContent() {
   }>({});
 
   const timeoutRefs = useRef<{ [key: string]: NodeJS.Timeout }>({});
+
+  async function fetchCountries() {
+    const { data, error } = await supabase
+      .from("countries")
+      .select("id, name")
+      .gt("id", 0)
+      .order("id", { ascending: true });
+
+    if (error) {
+      console.error("Error fetching countries:", error);
+      return;
+    }
+
+    const list = (data || []) as CountryOption[];
+    setCountries(list);
+
+    if (list.length > 0 && !list.some((c) => c.id === DEFAULT_COUNTRY_ID)) {
+      const greece = list.find((c) => c.name.toLowerCase() === "greece");
+      setSelectedCountryId(greece ? greece.id : list[0].id);
+    }
+  }
 
   async function fetchMyCollection() {
     const {
@@ -212,6 +242,9 @@ function MyCoinsContent() {
       ]);
 
       setCatalogCoins(catalogData);
+      const countryByCoinId = new Map(
+        catalogData.map((c) => [c.id, c.country_id ?? DEFAULT_COUNTRY_ID])
+      );
 
       const normalizedBest = bestCollection.entries.map((entry) => ({
         id: entry.photo.id,
@@ -221,7 +254,10 @@ function MyCoinsContent() {
         image1: entry.photo.obverse_url || "",
         image2: entry.photo.reverse_url || "",
         notes: `Owner: ${entry.photo.owner} | Grade: ${entry.evaluation.gradeLabel} (Score: ${entry.evaluation.gradeScore})`,
-        coins: entry.coin,
+        coins: {
+          ...entry.coin,
+          country_id: countryByCoinId.get(entry.coin.id) ?? DEFAULT_COUNTRY_ID,
+        },
       }));
 
       normalizedBest.sort((a, b) => {
@@ -278,7 +314,8 @@ function MyCoinsContent() {
             metal,
             obverse_url,
             reverse_url,
-            rarity
+            rarity,
+            country_id
           )
         `)
         .eq("user_id", activeUserId),
@@ -421,21 +458,49 @@ function MyCoinsContent() {
   }, []);
 
   useEffect(() => {
+    fetchCountries();
+  }, []);
+
+  useEffect(() => {
     setStartPage(1);
     setEndPage(1);
     fetchMyCollection();
   }, [router, targetUserId]);
 
+  // Filter both List View and Album View by the selected country
+  const selectedCountryName = useMemo(() => {
+    const match = countries.find((c) => c.id === selectedCountryId);
+    return match ? match.name : "Greece";
+  }, [countries, selectedCountryId]);
+
+  const filteredUserCoins = useMemo(() => {
+    return userCoins.filter(
+      (uc) => Number(uc.coins?.country_id ?? DEFAULT_COUNTRY_ID) === selectedCountryId
+    );
+  }, [userCoins, selectedCountryId]);
+
+  const filteredCatalogCoins = useMemo(() => {
+    return catalogCoins.filter(
+      (c) => Number(c.country_id ?? DEFAULT_COUNTRY_ID) === selectedCountryId
+    );
+  }, [catalogCoins, selectedCountryId]);
+
+  // Reset pagination when country changes
   useEffect(() => {
-    const maxPages = Math.max(1, Math.ceil(userCoins.length / itemsPerPage));
+    setStartPage(1);
+    setEndPage(1);
+  }, [selectedCountryId]);
+
+  useEffect(() => {
+    const maxPages = Math.max(1, Math.ceil(filteredUserCoins.length / itemsPerPage));
     if (startPage > maxPages) setStartPage(maxPages);
     if (endPage > maxPages) setEndPage(maxPages);
-  }, [userCoins.length, itemsPerPage, startPage, endPage]);
+  }, [filteredUserCoins.length, itemsPerPage, startPage, endPage]);
 
   // Map coin.id -> user's live image1/image2 values & grade score for CoinAlbum
   const ownedCoinMap = useMemo(() => {
     const map = new Map<number, OwnedCoinPhotos>();
-    userCoins.forEach((uc) => {
+    filteredUserCoins.forEach((uc) => {
       if (uc.coins?.id == null) return;
       const live = editStates[uc.id];
       const image1 = live?.image1 ?? uc.image1 ?? "";
@@ -460,13 +525,13 @@ function MyCoinsContent() {
       }
     });
     return map;
-  }, [userCoins, editStates]);
+  }, [filteredUserCoins, editStates]);
 
-  const totalPages = Math.ceil(userCoins.length / itemsPerPage);
+  const totalPages = Math.ceil(filteredUserCoins.length / itemsPerPage);
   const startIndex = (startPage - 1) * itemsPerPage;
   const endIndex = endPage * itemsPerPage;
-  const visibleCoins = userCoins.slice(startIndex, endIndex);
-  const hasMore = endIndex < userCoins.length;
+  const visibleCoins = filteredUserCoins.slice(startIndex, endIndex);
+  const hasMore = endIndex < filteredUserCoins.length;
 
   const handleItemsPerPageChange = (newSize: number) => {
     setItemsPerPage(newSize);
@@ -588,16 +653,43 @@ function MyCoinsContent() {
           </div>
         )}
 
-        {/* Album View / List View toggle + Collector Cards View toggle */}
+        {/* View Mode toggle + Country Selector (both List & Album) + Collector Cards View toggle */}
         <div className="flex flex-col items-center gap-3 mb-6">
-          <button
-            onClick={() =>
-              setViewMode((prev) => (prev === "list" ? "album" : "list"))
-            }
-            className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow transition"
-          >
-            {viewMode === "list" ? "Album View" : "List View"}
-          </button>
+          <div className="flex flex-wrap justify-center items-center gap-3">
+            <button
+              onClick={() =>
+                setViewMode((prev) => (prev === "list" ? "album" : "list"))
+              }
+              className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow transition"
+            >
+              {viewMode === "list" ? "Album View" : "List View"}
+            </button>
+
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-md bg-white border border-blue-200 shadow-sm">
+              <label
+                htmlFor="my-coins-country-select"
+                className="text-sm font-semibold text-blue-900"
+              >
+                Country:
+              </label>
+              <select
+                id="my-coins-country-select"
+                value={selectedCountryId}
+                onChange={(e) => setSelectedCountryId(Number(e.target.value))}
+                className="border border-blue-200 rounded px-2.5 py-1 text-sm font-semibold bg-blue-50 text-blue-950 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+              >
+                {countries.length === 0 ? (
+                  <option value={DEFAULT_COUNTRY_ID}>Greece</option>
+                ) : (
+                  countries.map((country) => (
+                    <option key={country.id} value={country.id}>
+                      {country.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
 
           {viewMode === "list" && (
             <label className="inline-flex items-center gap-2 px-4 py-1.5 rounded-md bg-white border border-blue-200 shadow-sm cursor-pointer select-none text-sm font-semibold text-blue-900 hover:bg-blue-50 transition">
@@ -615,18 +707,19 @@ function MyCoinsContent() {
         {/* ALBUM VIEW */}
         {viewMode === "album" ? (
           <CoinAlbum
-            catalogCoins={catalogCoins}
+            catalogCoins={filteredCatalogCoins}
             ownedMap={ownedCoinMap}
-            resetKey={targetUserId}
+            countryName={selectedCountryName}
+            resetKey={`${targetUserId ?? "self"}-${selectedCountryId}`}
           />
         ) : (
           /* LIST VIEW */
           <>
-            {userCoins.length === 0 ? (
+            {filteredUserCoins.length === 0 ? (
               <div className="bg-white p-8 rounded shadow text-center text-gray-500">
                 {isReadOnly
-                  ? "This collector has no coins in their binder."
-                  : "You don't own any coins yet! Head back to the main catalog to add some."}
+                  ? `This collector has no coins from ${selectedCountryName} in their binder.`
+                  : `You don't own any coins from ${selectedCountryName} yet! Head back to the main catalog to add some.`}
               </div>
             ) : (
               <>
