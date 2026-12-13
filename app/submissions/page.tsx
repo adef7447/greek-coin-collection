@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 
@@ -30,6 +30,45 @@ type SelectedTypeChoice =
   | { mode: "existing"; key: string; typeValue: number; label: string }
   | { mode: "new"; typeValue: number };
 
+interface ReviewDraft {
+  country_id: number;
+  name: string;
+  denomination: string;
+  year: string;
+  metal: string;
+  weight: string;
+  fineness: string;
+  dimensions: string;
+  circulationBase: number;
+  isVariety: boolean;
+  rulingAuthority: string;
+  mintage: string;
+  rarity: number;
+  type: string;
+  obverse_url: string;
+  reverse_url: string;
+}
+
+const PERM_RANKS = [
+  { min: 1000, label: "Owner" },
+  { min: 200, label: "Admin" },
+  { min: 150, label: "Senior Mod" },
+  { min: 110, label: "Mod" },
+  { min: 100, label: "Assistant Mod" },
+  { min: 50, label: "Verified Seller" },
+  { min: 40, label: "Official Seller" },
+  { min: 20, label: "Contributor" },
+  { min: 10, label: "Seller" },
+  { min: 1, label: "Member" },
+  { min: 0, label: "Punished" },
+];
+
+function getPermRankLabel(perms: number | null | undefined): string {
+  const p = Number(perms ?? 0);
+  const match = PERM_RANKS.find((r) => p >= r.min);
+  return match ? `${match.label} (${p})` : `Punished (${p})`;
+}
+
 const RARITY_CHOICES = [
   { label: "Basic", value: 0 },
   { label: "Common", value: 10 },
@@ -49,7 +88,10 @@ const CIRCULATION_CHOICES = [
 ];
 
 // Pick closest <= year and closest >= year from a list without returning the same record twice
-function pickClosestNeighbors(rows: any[], targetYear: number): {
+function pickClosestNeighbors(
+  rows: any[],
+  targetYear: number
+): {
   lowerOrEqual: any | null;
   higherOrEqual: any | null;
 } {
@@ -57,7 +99,6 @@ function pickClosestNeighbors(rows: any[], targetYear: number): {
     return { lowerOrEqual: null, higherOrEqual: null };
   }
 
-  // Closest year <= targetYear (highest year <= targetYear, tie-break by id asc)
   const lowerPool = rows
     .filter((r) => Number(r.year) <= targetYear)
     .sort((a, b) => {
@@ -68,7 +109,6 @@ function pickClosestNeighbors(rows: any[], targetYear: number): {
 
   const lowerOrEqual = lowerPool.length > 0 ? lowerPool[0] : null;
 
-  // Closest year >= targetYear (lowest year >= targetYear, excluding lowerOrEqual)
   const higherPool = rows
     .filter(
       (r) =>
@@ -84,6 +124,91 @@ function pickClosestNeighbors(rows: any[], targetYear: number): {
   const higherOrEqual = higherPool.length > 0 ? higherPool[0] : null;
 
   return { lowerOrEqual, higherOrEqual };
+}
+
+function buildReviewDraftFromSubmission(sub: any): ReviewDraft {
+  const rawCirc = Number(sub.circulation ?? 1);
+  const isVariety = rawCirc > 4;
+  const circulationBase = isVariety ? rawCirc - 4 : rawCirc;
+
+  return {
+    country_id: Number(sub.country_id ?? DEFAULT_COUNTRY_ID),
+    name: sub.name ?? "",
+    denomination:
+      sub.denomination !== null && sub.denomination !== undefined
+        ? String(sub.denomination)
+        : "",
+    year:
+      sub.year !== null && sub.year !== undefined ? String(sub.year) : "",
+    metal: sub.metal ?? "",
+    weight:
+      sub.weight !== null && sub.weight !== undefined ? String(sub.weight) : "",
+    fineness:
+      sub.fineness !== null && sub.fineness !== undefined
+        ? String(sub.fineness)
+        : "0",
+    dimensions:
+      sub.dimensions !== null && sub.dimensions !== undefined
+        ? String(sub.dimensions)
+        : "",
+    circulationBase:
+      circulationBase >= 1 && circulationBase <= 4 ? circulationBase : 1,
+    isVariety,
+    rulingAuthority: sub["ruling authority"] ?? "",
+    mintage: sub.mintage ?? "",
+    rarity: Number(sub.rarity ?? 0),
+    type:
+      sub.type !== null && sub.type !== undefined ? String(sub.type) : "",
+    obverse_url: sub.obverse_url ?? "",
+    reverse_url: sub.reverse_url ?? "",
+  };
+}
+
+function reviewDraftToDbPayload(draft: ReviewDraft) {
+  const parsedDenom = draft.denomination.trim()
+    ? Number(draft.denomination.trim())
+    : null;
+  const parsedYear = draft.year.trim() ? parseInt(draft.year.trim(), 10) : null;
+  const parsedWeight = draft.weight.trim()
+    ? Number(draft.weight.trim())
+    : null;
+  const parsedFineness = draft.fineness.trim()
+    ? Number(draft.fineness.trim())
+    : null;
+  const parsedDiameter = draft.dimensions.trim()
+    ? Number(draft.dimensions.trim())
+    : null;
+  const parsedType = draft.type.trim() ? parseInt(draft.type.trim(), 10) : null;
+
+  return {
+    country_id: draft.country_id || null,
+    name: draft.name.trim() || null,
+    denomination:
+      parsedDenom !== null && Number.isFinite(parsedDenom) ? parsedDenom : null,
+    year:
+      parsedYear !== null && Number.isFinite(parsedYear) ? parsedYear : null,
+    metal: draft.metal.trim() || null,
+    weight:
+      parsedWeight !== null && Number.isFinite(parsedWeight)
+        ? parsedWeight
+        : null,
+    fineness:
+      parsedFineness !== null && Number.isFinite(parsedFineness)
+        ? parsedFineness
+        : null,
+    dimensions:
+      parsedDiameter !== null && Number.isFinite(parsedDiameter)
+        ? parsedDiameter
+        : null,
+    circulation: draft.circulationBase + (draft.isVariety ? 4 : 0),
+    "ruling authority": draft.rulingAuthority.trim() || null,
+    mintage: draft.mintage.trim() || null,
+    rarity: Number.isFinite(draft.rarity) ? draft.rarity : null,
+    type:
+      parsedType !== null && Number.isFinite(parsedType) ? parsedType : null,
+    obverse_url: draft.obverse_url.trim() || null,
+    reverse_url: draft.reverse_url.trim() || null,
+  };
 }
 
 export default function SubmissionsPage() {
@@ -142,7 +267,6 @@ export default function SubmissionsPage() {
   const [coinObverseUrl, setCoinObverseUrl] = useState("");
   const [coinReverseUrl, setCoinReverseUrl] = useState("");
 
-  // Find Type state
   const [findingType, setFindingType] = useState(false);
   const [typeSearchDone, setTypeSearchDone] = useState(false);
   const [typeSearchError, setTypeSearchError] = useState<string | null>(null);
@@ -155,6 +279,39 @@ export default function SubmissionsPage() {
   const [newCoinSuccessMsg, setNewCoinSuccessMsg] = useState<string | null>(
     null
   );
+
+  // ============================================================
+  // SUBPAGE 3: Check Submissions (perms >= 200)
+  // ============================================================
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [pendingCount, setPendingCount] = useState<number>(0);
+  const [currentSub, setCurrentSub] = useState<any | null>(null);
+  const [photoTargetCoin, setPhotoTargetCoin] = useState<any | null>(null);
+  const [submitterPerms, setSubmitterPerms] = useState<number | null>(null);
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft | null>(null);
+  const [reviewSaveStatus, setReviewSaveStatus] = useState<
+    "Idle" | "Saving..." | "Saved!"
+  >("Idle");
+  const [reviewActionBusy, setReviewActionBusy] = useState(false);
+  const [demoting, setDemoting] = useState(false);
+
+  // Type comparison state for coin submissions in Subpage 3
+  const [reviewTypeMatchedCoin, setReviewTypeMatchedCoin] = useState<any | null>(
+    null
+  );
+  const [reviewTypeNeighbors, setReviewTypeNeighbors] = useState<{
+    lowerOrEqual: any | null;
+    higherOrEqual: any | null;
+  }>({ lowerOrEqual: null, higherOrEqual: null });
+  const [reviewNextTypeNum, setReviewNextTypeNum] = useState<number>(1);
+
+  const autosaveTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     async function init() {
@@ -205,7 +362,310 @@ export default function SubmissionsPage() {
     init();
   }, [router]);
 
-  // Reset Find Type results if Country, Denomination, or Year changes
+  const getCountryName = (countryId: number | null | undefined) => {
+    if (!countryId) return "Unassigned";
+    const found = countries.find((c) => c.id === Number(countryId));
+    return found ? found.name : `Country #${countryId}`;
+  };
+
+  // ============================================================
+  // SUBPAGE 3: Fetch Lowest-ID Submission & Type Comparison
+  // ============================================================
+  const loadReviewTypeContext = useCallback(
+    async (
+      countryId: number,
+      denominationStr: string,
+      yearStr: string,
+      typeStr: string
+    ) => {
+      const parsedDenom = Number(denominationStr.trim());
+      if (!countryId || !denominationStr.trim() || !Number.isFinite(parsedDenom)) {
+        setReviewTypeMatchedCoin(null);
+        setReviewTypeNeighbors({ lowerOrEqual: null, higherOrEqual: null });
+        setReviewNextTypeNum(1);
+        return;
+      }
+
+      const { data: sameDenomCoins, error } = await supabase
+        .from("coins")
+        .select(
+          'id, name, year, denomination, metal, "ruling authority", type, obverse_url, reverse_url'
+        )
+        .eq("country_id", countryId)
+        .eq("denomination", parsedDenom);
+
+      if (error) {
+        console.error("Error fetching type comparison coins:", error.message);
+        return;
+      }
+
+      const rows = sameDenomCoins || [];
+      const allTypes = rows
+        .map((r) => Number(r.type))
+        .filter((t) => Number.isFinite(t) && t > 0);
+      const maxType = allTypes.length > 0 ? Math.max(...allTypes) : 0;
+      setReviewNextTypeNum(maxType + 1);
+
+      const targetYear = parseInt(yearStr.trim(), 10);
+      const safeYear = Number.isFinite(targetYear) ? targetYear : 0;
+      const selectedType = parseInt(typeStr.trim(), 10);
+
+      if (Number.isFinite(selectedType) && selectedType > 0) {
+        const matchingTypeRows = rows.filter(
+          (r) => Number(r.type) === selectedType
+        );
+        if (matchingTypeRows.length > 0) {
+          // Pick the coin of that type closest in year
+          matchingTypeRows.sort(
+            (a, b) =>
+              Math.abs(Number(a.year) - safeYear) -
+                Math.abs(Number(b.year) - safeYear) ||
+              Number(a.id) - Number(b.id)
+          );
+          setReviewTypeMatchedCoin(matchingTypeRows[0]);
+          setReviewTypeNeighbors({ lowerOrEqual: null, higherOrEqual: null });
+          return;
+        }
+      }
+
+      setReviewTypeMatchedCoin(null);
+      setReviewTypeNeighbors(pickClosestNeighbors(rows, safeYear));
+    },
+    []
+  );
+
+  const fetchNextSubmission = useCallback(async () => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+
+    setReviewLoading(true);
+    setReviewSaveStatus("Idle");
+    setPhotoTargetCoin(null);
+    setSubmitterPerms(null);
+    setReviewDraft(null);
+    setReviewTypeMatchedCoin(null);
+    setReviewTypeNeighbors({ lowerOrEqual: null, higherOrEqual: null });
+
+    const [nextRes, countRes] = await Promise.all([
+      supabase
+        .from("submissions")
+        .select("*")
+        .order("id", { ascending: true })
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("submissions")
+        .select("id", { count: "exact", head: true }),
+    ]);
+
+    setPendingCount(countRes.count ?? 0);
+
+    if (nextRes.error) {
+      console.error("Error fetching next submission:", nextRes.error.message);
+      setCurrentSub(null);
+      setReviewLoading(false);
+      return;
+    }
+
+    const sub = nextRes.data;
+    setCurrentSub(sub || null);
+
+    if (!sub) {
+      setReviewLoading(false);
+      return;
+    }
+
+    // Fetch submitter's current perm level
+    if (sub.username) {
+      const escapedUser = String(sub.username).replace(/[\\%_]/g, "\\$&");
+      const { data: submitterProfile } = await supabase
+        .from("profiles")
+        .select("perms")
+        .ilike("display_name", escapedUser)
+        .limit(1)
+        .maybeSingle();
+
+      setSubmitterPerms(
+        submitterProfile ? Number(submitterProfile.perms ?? 0) : null
+      );
+    }
+
+    if (sub.photo) {
+      if (sub.coin_id) {
+        const { data: coinRow } = await supabase
+          .from("coins")
+          .select("*")
+          .eq("id", sub.coin_id)
+          .maybeSingle();
+        setPhotoTargetCoin(coinRow || null);
+      }
+    } else {
+      const draft = buildReviewDraftFromSubmission(sub);
+      setReviewDraft(draft);
+      await loadReviewTypeContext(
+        draft.country_id,
+        draft.denomination,
+        draft.year,
+        draft.type
+      );
+    }
+
+    setReviewLoading(false);
+  }, [loadReviewTypeContext]);
+
+  useEffect(() => {
+    if (activeTab === "check" && userPerms >= 200) {
+      fetchNextSubmission();
+    }
+  }, [activeTab, userPerms, fetchNextSubmission]);
+
+  // Update editable coin submission draft & autosave to `submissions`
+  const updateReviewDraft = (patch: Partial<ReviewDraft>) => {
+    if (!currentSub || !reviewDraft) return;
+
+    const updated: ReviewDraft = { ...reviewDraft, ...patch };
+    setReviewDraft(updated);
+
+    // Refresh type preview if country, denomination, year, or type changed
+    if (
+      patch.country_id !== undefined ||
+      patch.denomination !== undefined ||
+      patch.year !== undefined ||
+      patch.type !== undefined
+    ) {
+      loadReviewTypeContext(
+        updated.country_id,
+        updated.denomination,
+        updated.year,
+        updated.type
+      );
+    }
+
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+    }
+
+    const subId = currentSub.id;
+    setReviewSaveStatus("Saving...");
+
+    autosaveTimerRef.current = setTimeout(async () => {
+      const { error } = await supabase
+        .from("submissions")
+        .update(reviewDraftToDbPayload(updated))
+        .eq("id", subId);
+
+      if (error) {
+        console.error("Autosave failed:", error.message);
+        setReviewSaveStatus("Idle");
+      } else {
+        setReviewSaveStatus("Saved!");
+        setTimeout(() => {
+          setReviewSaveStatus((prev) => (prev === "Saved!" ? "Idle" : prev));
+        }, 1800);
+      }
+    }, 700);
+  };
+
+  async function handleAcceptSubmission() {
+    if (!currentSub || reviewActionBusy) return;
+    setReviewActionBusy(true);
+
+    // Flush any pending edits on coin submissions before running accept_submission
+    if (!currentSub.photo && reviewDraft) {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+
+      const { error: flushErr } = await supabase
+        .from("submissions")
+        .update(reviewDraftToDbPayload(reviewDraft))
+        .eq("id", currentSub.id);
+
+      if (flushErr) {
+        alert(`Failed to save latest edits before accepting: ${flushErr.message}`);
+        setReviewActionBusy(false);
+        return;
+      }
+    }
+
+    const { error } = await supabase.rpc("accept_submission", {
+      submission_id_input: currentSub.id,
+    });
+
+    setReviewActionBusy(false);
+
+    if (error) {
+      alert(`Accept failed: ${error.message}`);
+      console.error(error);
+      return;
+    }
+
+    await fetchNextSubmission();
+  }
+
+  async function handleRejectSubmission() {
+    if (!currentSub || reviewActionBusy) return;
+    setReviewActionBusy(true);
+
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+
+    const { error } = await supabase
+      .from("submissions")
+      .delete()
+      .eq("id", currentSub.id);
+
+    setReviewActionBusy(false);
+
+    if (error) {
+      alert(`Reject failed: ${error.message}`);
+      console.error(error);
+      return;
+    }
+
+    await fetchNextSubmission();
+  }
+
+  async function handleDemoteSubmitter() {
+    if (!currentSub?.username || demoting) return;
+    if (submitterPerms === null || submitterPerms >= userPerms || submitterPerms <= 0) {
+      return;
+    }
+
+    setDemoting(true);
+    const { data: newPerms, error } = await supabase.rpc(
+      "demote_user_by_username",
+      {
+        target_username: currentSub.username,
+      }
+    );
+    setDemoting(false);
+
+    if (error) {
+      alert(`Demote failed: ${error.message}`);
+      console.error(error);
+      return;
+    }
+
+    if (typeof newPerms === "number") {
+      setSubmitterPerms(newPerms);
+    }
+  }
+
+  const canDemoteSubmitter =
+    Boolean(currentSub?.username) &&
+    submitterPerms !== null &&
+    submitterPerms < userPerms &&
+    submitterPerms > 0;
+
+  // ============================================================
+  // SUBPAGE 1 & 2 HANDLERS
+  // ============================================================
   const invalidateTypeSelection = () => {
     setTypeSearchDone(false);
     setTypeSearchError(null);
@@ -213,9 +673,6 @@ export default function SubmissionsPage() {
     setSelectedTypeChoice(null);
   };
 
-  // ============================================================
-  // SUBPAGE 1 HANDLERS
-  // ============================================================
   const updatePhotoInput = (
     coinId: number,
     field: keyof PhotoSubmissionInputs,
@@ -360,9 +817,6 @@ export default function SubmissionsPage() {
     }
   }
 
-  // ============================================================
-  // SUBPAGE 2 HANDLERS (Submit Missing Coin)
-  // ============================================================
   async function handlePickName() {
     const trimmed = coinName.trim();
     setNameError(null);
@@ -476,7 +930,6 @@ export default function SubmissionsPage() {
     const coinRows = coinsRes.data || [];
     const subRows = subsRes.data || [];
 
-    // Compute highest existing type across both tables for this country + denomination
     const allTypes = [...coinRows, ...subRows]
       .map((r) => Number(r.type))
       .filter((t) => Number.isFinite(t) && t > 0);
@@ -525,7 +978,6 @@ export default function SubmissionsPage() {
     setTypeSearchDone(true);
   }
 
-  // Check if all mandatory fields are present for Submit Missing Coin
   const missingMandatoryFields: string[] = [];
   if (!nameLocked || !coinName.trim()) missingMandatoryFields.push("Locked Name");
   if (!coinDenomination.trim() || !Number.isFinite(Number(coinDenomination)))
@@ -569,8 +1021,7 @@ export default function SubmissionsPage() {
       ? Number(coinDiameter.trim())
       : null;
 
-    const finalCirculation =
-      coinCirculationBase + (coinIsVariety ? 4 : 0);
+    const finalCirculation = coinCirculationBase + (coinIsVariety ? 4 : 0);
 
     const payload = {
       username,
@@ -616,7 +1067,6 @@ export default function SubmissionsPage() {
       return;
     }
 
-    // Reset form after successful submission
     setNewCoinSuccessMsg(
       `"${coinName.trim()}" has been submitted for review (Type ${selectedTypeChoice.typeValue}).`
     );
@@ -1176,7 +1626,6 @@ export default function SubmissionsPage() {
                 </div>
               </div>
 
-              {/* Circulation + Variety */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center p-4 rounded-lg bg-gray-50 border">
                 <div>
                   <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
@@ -1210,9 +1659,8 @@ export default function SubmissionsPage() {
                 </div>
               </div>
 
-              {/* Ruling Authority, Mintage, Rarity */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="sm:col-span-1">
+                <div>
                   <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
                     Ruling Authority *
                   </label>
@@ -1260,7 +1708,6 @@ export default function SubmissionsPage() {
                 </div>
               </div>
 
-              {/* Obverse & Reverse URLs with live previews */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t pt-4">
                 <div className="space-y-2">
                   <label className="block text-xs font-bold uppercase text-gray-600">
@@ -1336,7 +1783,6 @@ export default function SubmissionsPage() {
 
               {typeSearchDone && (
                 <div className="space-y-5">
-                  {/* Type definition disclaimer */}
                   <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-sm text-blue-950">
                     <strong>Note:</strong> Coins of the same type are coins that
                     are completely similar other than the date and mintmark (if
@@ -1449,7 +1895,6 @@ export default function SubmissionsPage() {
                     </div>
                   )}
 
-                  {/* None of those types button + disclaimer */}
                   <div className="border-t pt-4 space-y-2 text-center">
                     <p className="text-xs font-bold text-amber-800">
                       ⚠️ Make sure it isn't one of the types above before
@@ -1478,7 +1923,6 @@ export default function SubmissionsPage() {
               )}
             </div>
 
-            {/* Step 4: Final Submit Button (appears once type is picked & all required fields filled) */}
             {selectedTypeChoice && (
               <div className="bg-white p-6 rounded-lg shadow border space-y-3">
                 {isNewCoinReadyToSubmit ? (
@@ -1505,11 +1949,672 @@ export default function SubmissionsPage() {
         {/* SUBPAGE 3: Check Submissions (perms >= 200 only)             */}
         {/* ============================================================ */}
         {activeTab === "check" && userPerms >= 200 && (
-          <div className="bg-white p-10 rounded-lg shadow border text-center text-gray-500">
-            <h2 className="text-xl font-bold text-gray-800 mb-2">
-              Check Submissions
-            </h2>
-            <p className="text-sm">Coming soon.</p>//
+          <div className="space-y-6">
+            {reviewLoading ? (
+              <div className="bg-white p-12 rounded-lg shadow border text-center font-semibold text-gray-600">
+                Loading next submission...
+              </div>
+            ) : !currentSub ? (
+              <div className="bg-white p-12 rounded-lg shadow border text-center space-y-2">
+                <p className="text-xl font-bold text-gray-800">
+                  All caught up!
+                </p>
+                <p className="text-sm text-gray-500">
+                  There are no pending submissions to review.
+                </p>
+              </div>
+            ) : currentSub.photo ? (
+              /* ---- PHOTO SUBMISSION CARD ---- */
+              <div className="bg-white p-6 rounded-lg shadow border space-y-6">
+                <div className="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+                  <div>
+                    <span className="inline-block px-3 py-1 rounded bg-blue-100 text-blue-900 font-bold text-xs uppercase tracking-wider mb-1">
+                      Photo Submission
+                    </span>
+                    <h2 className="text-2xl font-bold text-gray-900">
+                      Submission #{currentSub.id}
+                    </h2>
+                  </div>
+                  <span className="text-xs font-semibold text-gray-500">
+                    Pending in queue: {pendingCount}
+                  </span>
+                </div>
+
+                {/* Photos Grid (Red arrows under newly submitted photo(s)) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                  {/* Obverse */}
+                  <div className="flex flex-col items-center space-y-2">
+                    <span className="text-xs font-bold uppercase text-gray-500">
+                      Obverse{" "}
+                      {currentSub.obverse_url ? "(Submitted)" : "(Original)"}
+                    </span>
+                    {currentSub.obverse_url ? (
+                      <>
+                        <img
+                          src={currentSub.obverse_url}
+                          alt="Submitted obverse"
+                          className="w-full h-64 object-contain rounded-lg border-2 border-red-400 bg-gray-50 p-1"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              "https://placehold.co/300?text=Invalid+Obverse+URL";
+                          }}
+                        />
+                        <div className="flex items-center gap-4 text-red-600 font-black text-3xl leading-none select-none">
+                          <span>↑</span>
+                          <span>↑</span>
+                          <span>↑</span>
+                        </div>
+                        <p className="text-xs font-bold text-red-600">
+                          New Submitted Obverse
+                        </p>
+                      </>
+                    ) : photoTargetCoin?.obverse_url ? (
+                      <img
+                        src={photoTargetCoin.obverse_url}
+                        alt="Original obverse"
+                        className="w-full h-64 object-contain rounded-lg border bg-gray-50 p-1"
+                      />
+                    ) : (
+                      <div className="w-full h-64 rounded-lg border bg-gray-100 flex items-center justify-center text-sm text-gray-400">
+                        No Obverse Photo
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Reverse */}
+                  <div className="flex flex-col items-center space-y-2">
+                    <span className="text-xs font-bold uppercase text-gray-500">
+                      Reverse{" "}
+                      {currentSub.reverse_url ? "(Submitted)" : "(Original)"}
+                    </span>
+                    {currentSub.reverse_url ? (
+                      <>
+                        <img
+                          src={currentSub.reverse_url}
+                          alt="Submitted reverse"
+                          className="w-full h-64 object-contain rounded-lg border-2 border-red-400 bg-gray-50 p-1"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              "https://placehold.co/300?text=Invalid+Reverse+URL";
+                          }}
+                        />
+                        <div className="flex items-center gap-4 text-red-600 font-black text-3xl leading-none select-none">
+                          <span>↑</span>
+                          <span>↑</span>
+                          <span>↑</span>
+                        </div>
+                        <p className="text-xs font-bold text-red-600">
+                          New Submitted Reverse
+                        </p>
+                      </>
+                    ) : photoTargetCoin?.reverse_url ? (
+                      <img
+                        src={photoTargetCoin.reverse_url}
+                        alt="Original reverse"
+                        className="w-full h-64 object-contain rounded-lg border bg-gray-50 p-1"
+                      />
+                    ) : (
+                      <div className="w-full h-64 rounded-lg border bg-gray-100 flex items-center justify-center text-sm text-gray-400">
+                        No Reverse Photo
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Coin & Submitter Info */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-lg bg-gray-50 border text-sm">
+                  <div className="space-y-1">
+                    <p>
+                      <strong>Coin:</strong>{" "}
+                      {photoTargetCoin?.name || `Coin #${currentSub.coin_id}`}
+                    </p>
+                    <p>
+                      <strong>Country:</strong>{" "}
+                      {getCountryName(photoTargetCoin?.country_id)}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <p>
+                      <strong>Submitted by:</strong> {currentSub.username}
+                    </p>
+                    <p>
+                      <strong>Rank:</strong>{" "}
+                      <span className="font-semibold text-purple-800">
+                        {submitterPerms !== null
+                          ? getPermRankLabel(submitterPerms)
+                          : "Unknown"}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Accept / Reject / Demote Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t">
+                  <button
+                    type="button"
+                    disabled={reviewActionBusy}
+                    onClick={handleAcceptSubmission}
+                    className="bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-50"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reviewActionBusy}
+                    onClick={handleRejectSubmission}
+                    className="bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-50"
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canDemoteSubmitter || demoting || reviewActionBusy}
+                    onClick={handleDemoteSubmitter}
+                    title={
+                      canDemoteSubmitter
+                        ? "Lower submitter by one full rank"
+                        : "Cannot demote this user"
+                    }
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {demoting ? "Demoting..." : "Demote"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* ---- COIN SUBMISSION CARD (EDITABLE + AUTOSAVE) ---- */
+              reviewDraft && (
+                <div className="bg-white p-6 rounded-lg shadow border space-y-6">
+                  <div className="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+                    <div>
+                      <span className="inline-block px-3 py-1 rounded bg-purple-100 text-purple-900 font-bold text-xs uppercase tracking-wider mb-1">
+                        Coin Submission
+                      </span>
+                      <h2 className="text-2xl font-bold text-gray-900">
+                        Submission #{currentSub.id}
+                      </h2>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {reviewSaveStatus !== "Idle" && (
+                        <span
+                          className={`text-xs font-bold px-2.5 py-1 rounded ${
+                            reviewSaveStatus === "Saving..."
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-green-100 text-green-800"
+                          }`}
+                        >
+                          {reviewSaveStatus}
+                        </span>
+                      )}
+                      <span className="text-xs font-semibold text-gray-500">
+                        Pending in queue: {pendingCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 1. Photos First (with editable URLs) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold uppercase text-gray-600">
+                        Obverse Photo & URL
+                      </label>
+                      {reviewDraft.obverse_url.trim() ? (
+                        <img
+                          src={reviewDraft.obverse_url.trim()}
+                          alt="Submitted obverse"
+                          className="w-full h-56 object-contain rounded-lg border bg-gray-50 p-1"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              "https://placehold.co/300?text=Invalid+Obverse+URL";
+                          }}
+                        />
+                      ) : (
+                        <div className="w-full h-56 rounded-lg border bg-gray-100 flex items-center justify-center text-sm text-gray-400">
+                          No Obverse Photo
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={reviewDraft.obverse_url}
+                        onChange={(e) =>
+                          updateReviewDraft({ obverse_url: e.target.value })
+                        }
+                        placeholder="Obverse URL"
+                        className="w-full border p-2 rounded text-xs bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold uppercase text-gray-600">
+                        Reverse Photo & URL
+                      </label>
+                      {reviewDraft.reverse_url.trim() ? (
+                        <img
+                          src={reviewDraft.reverse_url.trim()}
+                          alt="Submitted reverse"
+                          className="w-full h-56 object-contain rounded-lg border bg-gray-50 p-1"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              "https://placehold.co/300?text=Invalid+Reverse+URL";
+                          }}
+                        />
+                      ) : (
+                        <div className="w-full h-56 rounded-lg border bg-gray-100 flex items-center justify-center text-sm text-gray-400">
+                          No Reverse Photo
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={reviewDraft.reverse_url}
+                        onChange={(e) =>
+                          updateReviewDraft({ reverse_url: e.target.value })
+                        }
+                        placeholder="Reverse URL"
+                        className="w-full border p-2 rounded text-xs bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 2. Editable Coin Fields (Autosaving) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 border-t pt-4">
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Country
+                      </label>
+                      <select
+                        value={reviewDraft.country_id}
+                        onChange={(e) =>
+                          updateReviewDraft({
+                            country_id: Number(e.target.value),
+                          })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                      >
+                        {countries.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Name
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewDraft.name}
+                        onChange={(e) =>
+                          updateReviewDraft({ name: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Denomination
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={reviewDraft.denomination}
+                        onChange={(e) =>
+                          updateReviewDraft({ denomination: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Year
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        value={reviewDraft.year}
+                        onChange={(e) =>
+                          updateReviewDraft({ year: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Metal
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewDraft.metal}
+                        onChange={(e) =>
+                          updateReviewDraft({ metal: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Weight (g)
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={reviewDraft.weight}
+                        onChange={(e) =>
+                          updateReviewDraft({ weight: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Fineness
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={reviewDraft.fineness}
+                        onChange={(e) =>
+                          updateReviewDraft({ fineness: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Diameter (mm)
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={reviewDraft.dimensions}
+                        onChange={(e) =>
+                          updateReviewDraft({ dimensions: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Ruling Authority
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewDraft.rulingAuthority}
+                        onChange={(e) =>
+                          updateReviewDraft({ rulingAuthority: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Mintage
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewDraft.mintage}
+                        onChange={(e) =>
+                          updateReviewDraft({ mintage: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Rarity
+                      </label>
+                      <select
+                        value={reviewDraft.rarity}
+                        onChange={(e) =>
+                          updateReviewDraft({ rarity: Number(e.target.value) })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                      >
+                        {RARITY_CHOICES.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Type
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        value={reviewDraft.type}
+                        onChange={(e) =>
+                          updateReviewDraft({ type: e.target.value })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
+                        Circulation
+                      </label>
+                      <select
+                        value={reviewDraft.circulationBase}
+                        onChange={(e) =>
+                          updateReviewDraft({
+                            circulationBase: Number(e.target.value),
+                          })
+                        }
+                        className="w-full border p-2 rounded text-sm bg-gray-50 outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                      >
+                        {CIRCULATION_CHOICES.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-end pb-2">
+                      <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={reviewDraft.isVariety}
+                          onChange={(e) =>
+                            updateReviewDraft({ isVariety: e.target.checked })
+                          }
+                          className="w-4 h-4 accent-purple-600 cursor-pointer"
+                        />
+                        Variety (+4)
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* 3. Type Verification Preview */}
+                  <div className="border-t pt-4 space-y-3">
+                    {reviewTypeMatchedCoin ? (
+                      <>
+                        <div className="p-3 rounded bg-green-50 border border-green-300 text-sm font-bold text-green-900">
+                          Type selected (Type #{reviewTypeMatchedCoin.type})
+                        </div>
+                        <div className="border rounded-lg p-4 bg-gray-50 flex flex-col sm:flex-row gap-4 items-center">
+                          <div className="flex gap-2 shrink-0">
+                            {reviewTypeMatchedCoin.obverse_url ? (
+                              <img
+                                src={reviewTypeMatchedCoin.obverse_url}
+                                alt="Matched type obverse"
+                                className="w-28 h-28 object-contain rounded border bg-white"
+                              />
+                            ) : (
+                              <div className="w-28 h-28 rounded border bg-gray-100 flex items-center justify-center text-xs text-gray-400">
+                                No Obverse
+                              </div>
+                            )}
+                            {reviewTypeMatchedCoin.reverse_url ? (
+                              <img
+                                src={reviewTypeMatchedCoin.reverse_url}
+                                alt="Matched type reverse"
+                                className="w-28 h-28 object-contain rounded border bg-white"
+                              />
+                            ) : (
+                              <div className="w-28 h-28 rounded border bg-gray-100 flex items-center justify-center text-xs text-gray-400">
+                                No Reverse
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-sm text-gray-800 space-y-1">
+                            <p className="font-bold text-base">
+                              {reviewTypeMatchedCoin.name}
+                            </p>
+                            <p>
+                              <strong>Year:</strong>{" "}
+                              {reviewTypeMatchedCoin.year} |{" "}
+                              <strong>Type:</strong>{" "}
+                              {reviewTypeMatchedCoin.type}
+                            </p>
+                            <p>
+                              <strong>Metal:</strong>{" "}
+                              {reviewTypeMatchedCoin.metal || "—"}
+                            </p>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="p-3 rounded bg-amber-50 border border-amber-300 text-sm font-bold text-amber-950">
+                          None of the shown was selected as type (will be
+                          assigned new Type #{reviewNextTypeNum} on accept)
+                        </div>
+
+                        {!reviewTypeNeighbors.lowerOrEqual &&
+                        !reviewTypeNeighbors.higherOrEqual ? (
+                          <p className="text-sm text-gray-500 text-center py-2">
+                            No existing coins in catalog for this country and
+                            denomination.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {[
+                              {
+                                label: "Closest earlier or equal year in catalog",
+                                coin: reviewTypeNeighbors.lowerOrEqual,
+                              },
+                              {
+                                label: "Closest later or equal year in catalog",
+                                coin: reviewTypeNeighbors.higherOrEqual,
+                              },
+                            ]
+                              .filter((item) => item.coin !== null)
+                              .map((item) => (
+                                <div
+                                  key={item.coin.id}
+                                  className="border rounded-lg p-4 bg-gray-50 space-y-2"
+                                >
+                                  <span className="inline-block text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-blue-100 text-blue-900">
+                                    {item.label}
+                                  </span>
+                                  <p className="font-bold text-gray-900">
+                                    {item.coin.name}
+                                  </p>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    {item.coin.obverse_url ? (
+                                      <img
+                                        src={item.coin.obverse_url}
+                                        alt="Catalog obverse"
+                                        className="w-full h-28 object-contain rounded border bg-white"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-28 rounded border bg-gray-100 flex items-center justify-center text-xs text-gray-400">
+                                        No Obverse
+                                      </div>
+                                    )}
+                                    {item.coin.reverse_url ? (
+                                      <img
+                                        src={item.coin.reverse_url}
+                                        alt="Catalog reverse"
+                                        className="w-full h-28 object-contain rounded border bg-white"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-28 rounded border bg-gray-100 flex items-center justify-center text-xs text-gray-400">
+                                        No Reverse
+                                      </div>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-gray-700">
+                                    <strong>Year:</strong> {item.coin.year} |{" "}
+                                    <strong>Type:</strong> {item.coin.type ?? "—"}
+                                  </p>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {/* 4. Submitter Info */}
+                  <div className="p-4 rounded-lg bg-gray-50 border text-sm flex flex-wrap justify-between gap-2">
+                    <p>
+                      <strong>Submitted by:</strong> {currentSub.username}
+                    </p>
+                    <p>
+                      <strong>Rank:</strong>{" "}
+                      <span className="font-semibold text-purple-800">
+                        {submitterPerms !== null
+                          ? getPermRankLabel(submitterPerms)
+                          : "Unknown"}
+                      </span>
+                    </p>
+                  </div>
+
+                  {/* 5. Accept / Reject / Demote Buttons */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t">
+                    <button
+                      type="button"
+                      disabled={reviewActionBusy}
+                      onClick={handleAcceptSubmission}
+                      className="bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-50"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reviewActionBusy}
+                      onClick={handleRejectSubmission}
+                      className="bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !canDemoteSubmitter || demoting || reviewActionBusy
+                      }
+                      onClick={handleDemoteSubmitter}
+                      title={
+                        canDemoteSubmitter
+                          ? "Lower submitter by one full rank"
+                          : "Cannot demote this user"
+                      }
+                      className="bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 px-4 rounded-lg shadow transition disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {demoting ? "Demoting..." : "Demote"}
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
           </div>
         )}
       </div>
