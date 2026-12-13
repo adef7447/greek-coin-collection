@@ -1509,7 +1509,7 @@ export default function SubmissionsPage() {
             <h2 className="text-xl font-bold text-gray-800 mb-2">
               Check Submissions
             </h2>
-            <p className="text-sm">Coming soon.</p>
+            <p className="text-sm">Coming soon.</p>//
           </div>
         )}
       </div>
