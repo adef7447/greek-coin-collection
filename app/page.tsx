@@ -621,6 +621,14 @@ export default function Home() {
           >
             Grading Assistant
           </Link>
+         {!isGuest && userPerms >= 20 && (
+          <Link
+             href="/submissions"
+             className="text-blue-600 font-semibold underline hover:text-blue-800"
+           >
+             Submissions
+          </Link>
+         )}
         </div>
       </div>
 
